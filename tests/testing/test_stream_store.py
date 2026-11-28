@@ -196,13 +196,13 @@ class _Model:
         stream = self.streams.get(request.stream_id)
         if stream is None:
             return _NOT_FOUND
-        start = int.from_bytes(request.from_offset, "big")
+        start = int.from_bytes(request.after_offset, "big")
         if start > len(stream.records):
             return StreamErrorReason.STREAM_ERROR_REASON_OFFSET_TOO_HIGH
         records = stream.records[start:][: request.max_records or None]
         return ReadRecordsResponse(
             records=records,
-            last_offset=records[-1].offset if records else request.from_offset,
+            last_offset=records[-1].offset if records else request.after_offset,
         )
 
 
@@ -278,7 +278,7 @@ async def _store_script(rng: random.Random, runtime: Runtime | None) -> None:
             case _:
                 request = ReadRecordsRequest(
                     stream_id=stream_id,
-                    from_offset=rng.choice(
+                    after_offset=rng.choice(
                         [b"", *(i.to_bytes(8, "big") for i in range(1, 9))]
                     ),
                     max_records=rng.randrange(4),
@@ -376,7 +376,7 @@ def test_a_read_waits_for_a_write_its_timeout_or_expiry(
         await streams.create_stream(CreateStreamRequest(stream_id=_S), request_id="")
         first = await streams.append_records(_client_append(), request_id="")
         request = ReadRecordsRequest(
-            stream_id=_S, from_offset=first.last_offset, wait=Duration(seconds=wait)
+            stream_id=_S, after_offset=first.last_offset, wait=Duration(seconds=wait)
         )
 
         async def read() -> tuple[float, Any]:

@@ -2002,7 +2002,7 @@ global___AppendToStream = AppendToStream
 
 @typing.final
 class ReadStream(google.protobuf.message.Message):
-    """Reads one page after from_offset. A reader continues from the page's last_offset until an
+    """Reads one page after after_offset. A reader continues from the page's last_offset until an
     application Record tells it to stop.
     ResolveStreamRead follows the ordering of ResolveStreamAppend.
 
@@ -2023,7 +2023,7 @@ class ReadStream(google.protobuf.message.Message):
     StreamStoreUnavailable. Lang must accept results it no longer awaits. The terminal Workflow
     command drops unresolved reads.
 
-    Replay matches seq, Stream and from_offset. It rereads the recorded range and verifies the
+    Replay matches seq, Stream and after_offset. It rereads the recorded range and verifies the
     Record count and digest. Retention must cover Workflow replay and later queries. Missing or
     changed Records give a StreamReplay error. A missing runtime or unavailable Store fails the
     Workflow Task, or the legacy query. Replay loads History in parts. The Store selection rules
@@ -2037,13 +2037,13 @@ class ReadStream(google.protobuf.message.Message):
 
     SEQ_FIELD_NUMBER: builtins.int
     STREAM_FIELD_NUMBER: builtins.int
-    FROM_OFFSET_FIELD_NUMBER: builtins.int
+    AFTER_OFFSET_FIELD_NUMBER: builtins.int
     WAIT_FIELD_NUMBER: builtins.int
     MAX_RECORDS_FIELD_NUMBER: builtins.int
     MAX_BYTES_FIELD_NUMBER: builtins.int
     seq: builtins.int
     """Lang's incremental sequence number for reads, starting at 1."""
-    from_offset: builtins.bytes
+    after_offset: builtins.bytes
     """The page has the Records after this offset. If it's empty, the page starts at the beginning
     of the Stream.
     """
@@ -2057,7 +2057,7 @@ class ReadStream(google.protobuf.message.Message):
     def stream(self) -> temporalio.api.sdk.v1.stream_pb2.StreamRef: ...
     @property
     def wait(self) -> google.protobuf.duration_pb2.Duration:
-        """How long the read waits for a Record if the Stream has none after `from_offset`. If it's
+        """How long the read waits for a Record if the Stream has none after `after_offset`. If it's
         unset, the read doesn't wait.
         """
 
@@ -2066,7 +2066,7 @@ class ReadStream(google.protobuf.message.Message):
         *,
         seq: builtins.int = ...,
         stream: temporalio.api.sdk.v1.stream_pb2.StreamRef | None = ...,
-        from_offset: builtins.bytes = ...,
+        after_offset: builtins.bytes = ...,
         wait: google.protobuf.duration_pb2.Duration | None = ...,
         max_records: builtins.int = ...,
         max_bytes: builtins.int = ...,
@@ -2077,8 +2077,8 @@ class ReadStream(google.protobuf.message.Message):
     def ClearField(
         self,
         field_name: typing.Literal[
-            "from_offset",
-            b"from_offset",
+            "after_offset",
+            b"after_offset",
             "max_bytes",
             b"max_bytes",
             "max_records",

@@ -1809,7 +1809,7 @@ class StreamPage(google.protobuf.message.Message):
     WAIT_CUT_FIELD_NUMBER: builtins.int
     last_offset: builtins.bytes
     """The offset where the page ends, also for a page with no Record. The next read can pass it as
-    its `from_offset`.
+    its `after_offset`.
     """
     wait_cut: builtins.bool
     """True if the page has no Record because the read time of the Workflow Task ended the wait

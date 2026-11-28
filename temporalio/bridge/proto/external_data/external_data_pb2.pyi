@@ -313,7 +313,7 @@ class StreamReadResult(google.protobuf.message.Message):
     STREAM_ID_FIELD_NUMBER: builtins.int
     STORE_FIELD_NUMBER: builtins.int
     ACTIVATION_INDEX_FIELD_NUMBER: builtins.int
-    FROM_OFFSET_FIELD_NUMBER: builtins.int
+    AFTER_OFFSET_FIELD_NUMBER: builtins.int
     PAGE_FIELD_NUMBER: builtins.int
     FAILURE_FIELD_NUMBER: builtins.int
     seq: builtins.int
@@ -324,8 +324,8 @@ class StreamReadResult(google.protobuf.message.Message):
     """
     activation_index: builtins.int
     """The index of the activation, within its Workflow Task, in which Workflow code got the result."""
-    from_offset: builtins.bytes
-    """The `from_offset` of the read. A replay reads the Records of the page after it."""
+    after_offset: builtins.bytes
+    """The `after_offset` of the read. A replay reads the Records of the page after it."""
     @property
     def page(self) -> global___StreamReadPage: ...
     @property
@@ -337,7 +337,7 @@ class StreamReadResult(google.protobuf.message.Message):
         stream_id: builtins.str = ...,
         store: builtins.str = ...,
         activation_index: builtins.int = ...,
-        from_offset: builtins.bytes = ...,
+        after_offset: builtins.bytes = ...,
         page: global___StreamReadPage | None = ...,
         failure: global___StreamFailure | None = ...,
     ) -> None: ...
@@ -352,10 +352,10 @@ class StreamReadResult(google.protobuf.message.Message):
         field_name: typing.Literal[
             "activation_index",
             b"activation_index",
+            "after_offset",
+            b"after_offset",
             "failure",
             b"failure",
-            "from_offset",
-            b"from_offset",
             "page",
             b"page",
             "result",

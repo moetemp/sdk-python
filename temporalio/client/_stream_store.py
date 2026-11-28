@@ -163,17 +163,17 @@ class StreamStore(ABC):
 
     @abstractmethod
     async def read_records(self, request: ReadRecordsRequest) -> ReadRecordsResponse:
-        """Read one page after ``from_offset``, in Stream order.
+        """Read one page after ``after_offset``, in Stream order.
 
         * Apply ``max_records`` and ``max_bytes``. Zero uses the Store's default.
           Include the first Record even if it exceeds ``max_bytes``.
         * ``last_offset`` is the cursor for the next read. If omitted, the SDK
-          uses the last Record's offset, or ``from_offset`` for an empty page.
+          uses the last Record's offset, or ``after_offset`` for an empty page.
         * If no Records are available, wait until one arrives or ``wait`` expires.
           An unset wait returns immediately. The SDK converts zero to an unset
           wait. Returning empty pages before a requested wait expires can cause
           callers to poll repeatedly.
-        * Accept any offset returned by a response. Reject ``from_offset`` with
+        * Accept any offset returned by a response. Reject ``after_offset`` with
           ``OFFSET_TOO_HIGH`` only if it exceeds the end of the Stream.
         """
         raise NotImplementedError
@@ -426,7 +426,7 @@ def _store_request(
     if isinstance(request, sdk.ReadRecordsRequest):
         read = ReadRecordsRequest(
             stream_id=stream_id,
-            from_offset=request.from_offset,
+            after_offset=request.after_offset,
             max_records=request.max_records,
             max_bytes=request.max_bytes,
         )
@@ -519,7 +519,7 @@ async def _call_store(  # pyright: ignore[reportUnusedFunction]
         # Stores may omit the cursor when the page already identifies it.
         records = response.records
         response.last_offset = (
-            records[-1].offset if records else store_request.from_offset
+            records[-1].offset if records else store_request.after_offset
         )
     if codec and isinstance(response, ReadRecordsResponse):
         for record in response.records:

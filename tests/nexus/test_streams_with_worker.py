@@ -950,7 +950,7 @@ class _LatePagesWorkflow:
         pages: list[list[str]] = []
         offset = None
         while True:
-            page = await s.read_page(from_offset=offset, wait=timedelta(seconds=30))
+            page = await s.read_page(after_offset=offset, wait=timedelta(seconds=30))
             pages.append([record.body for record in page.records])
             offset = page.last_offset
             # A Stream has no end, so the loop stops at the writer's last Record.
@@ -962,7 +962,7 @@ class _LatePagesWorkflow:
         while True:
             # At the read limit of its task, a read gives a page with no Record.
             page = await stream.read_page(
-                from_offset=offset, wait=timedelta(seconds=30)
+                after_offset=offset, wait=timedelta(seconds=30)
             )
             if page.records:
                 return page
@@ -1261,7 +1261,9 @@ class _QuietReadWorkflow:
         offset = None
         # The writer's last Record is 2, since a Stream has no end.
         while 2 not in bodies:
-            page = await stream.read_page(from_offset=offset, wait=timedelta(minutes=5))
+            page = await stream.read_page(
+                after_offset=offset, wait=timedelta(minutes=5)
+            )
             bodies.extend(record.body for record in page.records)
             offset = page.last_offset
         return bodies
@@ -1286,7 +1288,7 @@ async def test_a_workflow_read_of_a_quiet_stream_makes_no_workflow_task(
         history = await handle.fetch_history()
         assert len(_events(history, EventType.EVENT_TYPE_WORKFLOW_TASK_STARTED)) == 1
         quiet = [r for r in store.requests if isinstance(r, ReadRecordsRequest)]
-        assert quiet and not any(r.from_offset for r in quiet)
+        assert quiet and not any(r.after_offset for r in quiet)
         # The read starts again from the same offset in the task of a Signal.
         await stream.append(1, 2)
         await handle.signal(_QuietReadWorkflow.wake)
@@ -1413,7 +1415,7 @@ async def test_a_workflow_read_with_no_wait_reads_again_in_the_next_task(
     )
     assert (await run(stream_client(client, store), options)).result == [1, 2, 3]
     reads = [r for r in store.requests if isinstance(r, ReadRecordsRequest)]
-    assert len([r for r in reads if not r.from_offset]) >= 2
+    assert len([r for r in reads if not r.after_offset]) >= 2
 
 
 @dataclasses.dataclass

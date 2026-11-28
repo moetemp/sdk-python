@@ -282,7 +282,7 @@ def _start_call(
             temporalio.bridge.proto.workflow_commands.ReadStream(
                 seq=seq,
                 stream=stream,
-                from_offset=request.from_offset,
+                after_offset=request.after_offset,
                 wait=request.wait if request.HasField("wait") else None,
                 max_records=request.max_records,
                 max_bytes=request.max_bytes,

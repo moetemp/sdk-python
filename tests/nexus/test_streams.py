@@ -363,7 +363,7 @@ class _FakeReads(temporalio.client.OutboundInterceptor):
         self, input: temporalio.client.StartNexusOperationInput
     ) -> NexusOperationHandle[Any]:
         request: ReadRecordsRequest[int] = input.arg
-        self.starts.append(int.from_bytes(request.from_offset or b"", "big"))
+        self.starts.append(int.from_bytes(request.after_offset or b"", "big"))
         self.waits.append(request.wait)
         records = [
             StreamRecord(body=at, offset=at.to_bytes(8, "big"))
@@ -371,7 +371,7 @@ class _FakeReads(temporalio.client.OutboundInterceptor):
         ]
         page = ReadRecordsResponse(
             records=records,
-            last_offset=records[-1].offset if records else request.from_offset,
+            last_offset=records[-1].offset if records else request.after_offset,
         )
         handle: NexusOperationHandle[Any] = NexusOperationHandle(Mock(), input.id)
         handle._known_outcome = page
@@ -395,7 +395,7 @@ async def test_a_read_resumes_after_a_partial_page_and_skips_empty_pages(
     later = _support.DEFAULT_READ_WAIT if wait is None else wait
     for stop_at in (3, 5):
         offset = got[-1].to_bytes(8, "big") if got else None
-        async for record in stream.read(from_offset=offset, wait=wait):
+        async for record in stream.read(after_offset=offset, wait=wait):
             got.append(record.body)
             if record.body == stop_at:
                 break
@@ -712,7 +712,7 @@ def test_a_client_iterator_on_an_idle_stream_waits_between_reads() -> None:
 def test_the_next_read_uses_the_position_covered_by_the_page(
     offsets: list[bytes], last_offset: bytes | None, expected: bytes
 ) -> None:
-    request = ReadRecordsRequest(ref=StreamRef[int](id="s"), from_offset=b"a")
+    request = ReadRecordsRequest(ref=StreamRef[int](id="s"), after_offset=b"a")
     page = ReadRecordsResponse(
         records=[
             StreamRecord(body=i, offset=offset) for i, offset in enumerate(offsets)
@@ -720,7 +720,7 @@ def test_the_next_read_uses_the_position_covered_by_the_page(
         last_offset=last_offset,
     )
     next_request = _support.next_read_request(request, page)
-    assert next_request is not None and next_request.from_offset == expected
+    assert next_request is not None and next_request.after_offset == expected
 
 
 def test_a_page_with_no_last_offset_ends_at_its_last_record() -> None:
@@ -738,7 +738,7 @@ def test_a_page_with_no_last_offset_ends_at_its_last_record() -> None:
         page = await stream.read_page()
         assert page.last_offset == page.records[-1].offset
         # A page with no Record ends where its read started.
-        empty = await stream.read_page(from_offset=page.last_offset)
+        empty = await stream.read_page(after_offset=page.last_offset)
         assert (empty.records, empty.last_offset) == ([], page.last_offset)
 
     run_with_virtual_clock(script())

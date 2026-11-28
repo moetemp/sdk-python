@@ -253,7 +253,7 @@ pub fn call_stream_store<'p>(
         "ReadRecords" => run!(|decoded: ReadRecordsRequest| {
             let request = sdk::ReadRecordsRequest {
                 r#ref: Some(stream_ref(decoded.stream_id)),
-                from_offset: decoded.from_offset,
+                after_offset: decoded.after_offset,
                 max_records: decoded.max_records,
                 max_bytes: decoded.max_bytes,
                 wait: decoded.wait,

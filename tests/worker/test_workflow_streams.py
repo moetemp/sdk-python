@@ -848,7 +848,7 @@ class _ReadsWorkflow:
         try:
             for _ in range(call.pages):
                 page = await stream.read_page(
-                    from_offset=offset,
+                    after_offset=offset,
                     wait=call.wait,
                     max_records=call.max_records,
                     max_bytes=call.max_bytes,
@@ -924,7 +924,7 @@ async def test_read_pages_keep_their_sequence_and_cursor(
         ReadStream(
             seq=1,
             stream=StreamRef(id="first", store="a"),
-            from_offset=_offset(1),
+            after_offset=_offset(1),
             wait=Duration(seconds=5),
             max_records=2,
             max_bytes=100,
@@ -949,7 +949,7 @@ async def test_read_pages_keep_their_sequence_and_cursor(
         ["TypeError"],
     ]
     next_read = expected[0]
-    next_read.seq, next_read.from_offset = 3, _offset(4)
+    next_read.seq, next_read.after_offset = 3, _offset(4)
     assert list(completion.successful.commands) == [
         WorkflowCommand(read_stream=next_read)
     ]
@@ -1070,7 +1070,7 @@ async def test_a_read_goes_on_after_a_page_with_no_record() -> None:
         command = ReadStream(
             seq=seq,
             stream=StreamRef(id="s", store="a"),
-            from_offset=_offset(after),
+            after_offset=_offset(after),
             wait=None if seconds is None else Duration(seconds=seconds),
         )
         return WorkflowCommand(read_stream=command)
