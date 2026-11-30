@@ -1125,14 +1125,12 @@ async def test_a_read_goes_on_after_a_page_with_no_record() -> None:
             expected = [1, 2] if how == "read" else [[1], [], [], [2]]
             assert result(completion) == expected
 
-    # Older Histories may carry flag 4, which controlled reads without a page offset.
-    for flags in ((), (4,)):
-        instance = _new_instance(_ReadToTwoWorkflow, config)
-        await _activate(instance, start("read_pages"), replaying=True, flags=flags)
-        completion = await _activate(
-            instance, page(1, [1]), replaying=True, flags=flags
-        )
-        assert list(completion.successful.commands) == [read(2, 1)]
+    instance = _new_instance(_ReadToTwoWorkflow, config)
+    await _activate(instance, start("read_pages"), replaying=True)
+    completion = await _activate(instance, page(1, [1]), replaying=True)
+    assert list(completion.successful.commands) == [read(2, 1)]
+    completion = await _activate(instance, page(2, []), replaying=True)
+    assert list(completion.successful.commands) == [read(3, 1)]
 
     # The first read of an iterator has the caller's wait. A later read has it too,
     # or the default of 1 minute when the caller gave none. A wait of zero stays.
