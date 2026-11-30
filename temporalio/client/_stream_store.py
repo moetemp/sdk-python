@@ -167,8 +167,8 @@ class StreamStore(ABC):
 
         * Apply ``max_records`` and ``max_bytes``. Zero uses the Store's default.
           Include the first Record even if it exceeds ``max_bytes``.
-        * ``last_offset`` is the cursor for the next read. If omitted, the SDK
-          uses the last Record's offset, or ``after_offset`` for an empty page.
+        * The next read starts after the last returned Record. An empty page
+          leaves ``after_offset`` unchanged.
         * If no Records are available, wait until one arrives or ``wait`` expires.
           An unset wait returns immediately. The SDK converts zero to an unset
           wait. Returning empty pages before a requested wait expires can cause
@@ -182,7 +182,7 @@ class StreamStore(ABC):
     async def describe_stream(
         self, request: DescribeStreamRequest
     ) -> DescribeStreamResponse:
-        """Return a ``last_offset`` at or beyond the newest Record's offset."""
+        """Return the newest Record's offset, or empty bytes for an empty Stream."""
         raise NotImplementedError
 
 
@@ -514,13 +514,6 @@ async def _call_store(  # pyright: ignore[reportUnusedFunction]
             "within its rpc_timeout",
             reason=StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE,
         ) from err
-    if isinstance(response, ReadRecordsResponse) and not response.last_offset:
-        assert isinstance(store_request, ReadRecordsRequest)
-        # Stores may omit the cursor when the page already identifies it.
-        records = response.records
-        response.last_offset = (
-            records[-1].offset if records else store_request.after_offset
-        )
     if codec and isinstance(response, ReadRecordsResponse):
         for record in response.records:
             [body] = await codec.decode([record.body])

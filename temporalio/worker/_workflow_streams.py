@@ -161,9 +161,7 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
         if job.HasField("failed"):
             read.waiter.set_exception(self._error(job.failed))
             return
-        page = proto.ReadRecordsResponse(
-            records=job.page.records, last_offset=job.page.last_offset
-        )
+        page = proto.ReadRecordsResponse(records=job.page.records)
         # Conversion failures must fail the task before Workflow code resumes.
         read.waiter.set_result(
             temporalio.nexus.system._support.model_from_proto(

@@ -2002,12 +2002,12 @@ global___AppendToStream = AppendToStream
 
 @typing.final
 class ReadStream(google.protobuf.message.Message):
-    """Reads one page after after_offset. A reader continues from the page's last_offset until an
-    application Record tells it to stop.
+    """Reads one page after after_offset. A reader continues after the last Record it received until
+    an application Record tells it to stop.
     ResolveStreamRead follows the ordering of ResolveStreamAppend.
 
-    A page returns as soon as Records are available. For an empty page Core polls from the Store's
-    returned offset at most once per 100 ms until wait expires or the task reaches its read time.
+    A page returns as soon as Records are available. After an empty page Core polls from the same
+    offset at most once per 100 ms until wait expires or the task reaches its read time.
     StreamSettings.read_time defaults to half the task timeout and starts when replay ends.
     An empty page reports wait_cut when the task read time shortens the wait.
 

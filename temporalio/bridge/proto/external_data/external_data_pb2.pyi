@@ -282,9 +282,9 @@ global___StreamFailure = StreamFailure
 class StreamReadMarkerData(google.protobuf.message.Message):
     """The data of a `core_stream_read` marker. Core records one in each activation in which Workflow
     code got the page of a read. An empty marker keeps a task with an open read and no open append
-    apart from the next task when chunking is on. The marker keeps the offsets, the count and a
-    digest of each page, never its Records. A replay reads the Records from the Store again. Its
-    JSON has `bytes` fields in lower-case hex, as for appends.
+    apart from the next task when chunking is on. The marker keeps the starting offset, Record count
+    and digest of each page so replay can verify the Records it reads from the Store.
+    Its JSON has `bytes` fields in lower-case hex, as for appends.
     """
 
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
@@ -383,7 +383,6 @@ class StreamReadPage(google.protobuf.message.Message):
     RECORD_COUNT_FIELD_NUMBER: builtins.int
     DIGEST_FIELD_NUMBER: builtins.int
     RECORD_BYTES_FIELD_NUMBER: builtins.int
-    LAST_OFFSET_FIELD_NUMBER: builtins.int
     WAIT_CUT_FIELD_NUMBER: builtins.int
     record_count: builtins.int
     digest: builtins.bytes
@@ -395,10 +394,6 @@ class StreamReadPage(google.protobuf.message.Message):
     """The size of the Records, as the `max_bytes` of a read measures it. A replay asks the Store for
     this much.
     """
-    last_offset: builtins.bytes
-    """The `last_offset` that Workflow code got. A replay gives the same value, since another read of
-    the Store can end at another offset.
-    """
     wait_cut: builtins.bool
     """The `wait_cut` that Workflow code got with the page."""
     def __init__(
@@ -407,7 +402,6 @@ class StreamReadPage(google.protobuf.message.Message):
         record_count: builtins.int = ...,
         digest: builtins.bytes = ...,
         record_bytes: builtins.int = ...,
-        last_offset: builtins.bytes = ...,
         wait_cut: builtins.bool = ...,
     ) -> None: ...
     def ClearField(
@@ -415,8 +409,6 @@ class StreamReadPage(google.protobuf.message.Message):
         field_name: typing.Literal[
             "digest",
             b"digest",
-            "last_offset",
-            b"last_offset",
             "record_bytes",
             b"record_bytes",
             "record_count",

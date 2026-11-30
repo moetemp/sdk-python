@@ -1805,16 +1805,11 @@ class StreamPage(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
     RECORDS_FIELD_NUMBER: builtins.int
-    LAST_OFFSET_FIELD_NUMBER: builtins.int
     WAIT_CUT_FIELD_NUMBER: builtins.int
-    last_offset: builtins.bytes
-    """The offset where the page ends, also for a page with no Record. The next read can pass it as
-    its `after_offset`.
-    """
     wait_cut: builtins.bool
     """True if the page has no Record because the read time of the Workflow Task ended the wait
     before the `wait` of the read. A reader that waits for a Record can read again from
-    `last_offset`. It's false for a page that ends a whole wait.
+    the same `after_offset`. It's false for a page that ends a whole wait.
     """
     @property
     def records(
@@ -1833,19 +1828,10 @@ class StreamPage(google.protobuf.message.Message):
             temporalio.api.stream.v1.message_pb2.StreamRecord
         ]
         | None = ...,
-        last_offset: builtins.bytes = ...,
         wait_cut: builtins.bool = ...,
     ) -> None: ...
     def ClearField(
-        self,
-        field_name: typing.Literal[
-            "last_offset",
-            b"last_offset",
-            "records",
-            b"records",
-            "wait_cut",
-            b"wait_cut",
-        ],
+        self, field_name: typing.Literal["records", b"records", "wait_cut", b"wait_cut"]
     ) -> None: ...
 
 global___StreamPage = StreamPage
