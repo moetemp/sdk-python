@@ -8,7 +8,7 @@ import pickle
 import pkgutil
 import subprocess
 import sys
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, cast
@@ -369,10 +369,7 @@ class _FakeReads(temporalio.client.OutboundInterceptor):
             StreamRecord(body=at, offset=at.to_bytes(8, "big"))
             for at in next(self.pages)
         ]
-        page = ReadRecordsResponse(
-            records=records,
-            last_offset=records[-1].offset if records else request.after_offset,
-        )
+        page = ReadRecordsResponse(records=records)
         handle: NexusOperationHandle[Any] = NexusOperationHandle(Mock(), input.id)
         handle._known_outcome = page
         return handle
@@ -701,47 +698,18 @@ def test_a_client_iterator_on_an_idle_stream_waits_between_reads() -> None:
     run_with_virtual_clock(script())
 
 
-@pytest.mark.parametrize(
-    "offsets, last_offset, expected",
-    [
-        ([b"b", b"c"], b"d", b"d"),
-        ([b"b", b"c"], None, b"c"),
-        ([], None, b"a"),
-    ],
-)
-def test_the_next_read_uses_the_position_covered_by_the_page(
-    offsets: list[bytes], last_offset: bytes | None, expected: bytes
+@pytest.mark.parametrize("offsets, expected", [([b"b", b"c"], b"c"), ([], b"a")])
+def test_next_read_resumes_after_the_last_returned_record(
+    offsets: list[bytes], expected: bytes
 ) -> None:
     request = ReadRecordsRequest(ref=StreamRef[int](id="s"), after_offset=b"a")
     page = ReadRecordsResponse(
         records=[
             StreamRecord(body=i, offset=offset) for i, offset in enumerate(offsets)
         ],
-        last_offset=last_offset,
     )
     next_request = _support.next_read_request(request, page)
     assert next_request is not None and next_request.after_offset == expected
-
-
-def test_a_page_with_no_last_offset_ends_at_its_last_record() -> None:
-    async def unset(call: Callable[[], Awaitable[Any]]) -> Any:
-        page = await call()
-        page.ClearField("last_offset")
-        return page
-
-    async def script() -> None:
-        store = FaultStore()
-        client = Client(Mock(spec=ServiceClient), stream_config=StreamConfig([store]))
-        stream = await client.create_stream(id="s", body_type=int)
-        await stream.append(1, 2)
-        store.faults["read_records"].extend([unset, unset])
-        page = await stream.read_page()
-        assert page.last_offset == page.records[-1].offset
-        # A page with no Record ends where its read started.
-        empty = await stream.read_page(after_offset=page.last_offset)
-        assert (empty.records, empty.last_offset) == ([], page.last_offset)
-
-    run_with_virtual_clock(script())
 
 
 @pytest.mark.parametrize("by_page", [False, True])

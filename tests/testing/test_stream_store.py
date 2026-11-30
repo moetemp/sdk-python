@@ -200,10 +200,7 @@ class _Model:
         if start > len(stream.records):
             return StreamErrorReason.STREAM_ERROR_REASON_OFFSET_TOO_HIGH
         records = stream.records[start:][: request.max_records or None]
-        return ReadRecordsResponse(
-            records=records,
-            last_offset=records[-1].offset if records else request.after_offset,
-        )
+        return ReadRecordsResponse(records=records)
 
 
 _OPERATIONS = ["create", "append", "again", "read"]
@@ -392,10 +389,10 @@ def test_a_read_waits_for_a_write_its_timeout_or_expiry(
         if outcome == "expired":
             assert page == _EXPIRED
         elif outcome == "empty":
-            assert page == ReadRecordsResponse(last_offset=first.last_offset)
+            assert page == ReadRecordsResponse()
         else:
             [record] = page.records
-            assert page.last_offset == record.offset > first.last_offset
+            assert record.offset > first.last_offset
 
     run_with_virtual_clock(script())
 

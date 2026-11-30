@@ -270,11 +270,7 @@ class _MemoryStreams(StreamStore):
         end = len(stream.records)
         if request.max_records > 0:
             end = min(end, start + request.max_records)
-        records = stream.records[start:end]
-        return ReadRecordsResponse(
-            records=records,
-            last_offset=records[-1].offset if records else request.after_offset,
-        )
+        return ReadRecordsResponse(records=stream.records[start:end])
 
     async def describe_stream(
         self, request: DescribeStreamRequest

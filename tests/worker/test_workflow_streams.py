@@ -854,7 +854,8 @@ class _ReadsWorkflow:
                     max_bytes=call.max_bytes,
                 )
                 bodies = [record.body for record in page.records]
-                offset = page.last_offset
+                if page.records:
+                    offset = page.records[-1].offset
                 call.outcome.append((bodies, offset or b""))
         except StreamError as err:
             call.outcome.append(err.reason)
@@ -893,7 +894,7 @@ async def _start_readers(
     return instance, completion
 
 
-def _read_result(seq: int, bodies: Sequence[Any], last: int) -> WorkflowActivationJob:
+def _read_result(seq: int, *records: tuple[int, Any]) -> WorkflowActivationJob:
     converter = temporalio.converter.DefaultPayloadConverter()
     return WorkflowActivationJob(
         resolve_stream_read=ResolveStreamRead(
@@ -901,9 +902,8 @@ def _read_result(seq: int, bodies: Sequence[Any], last: int) -> WorkflowActivati
             page=StreamPage(
                 records=[
                     StreamRecord(offset=_offset(at), body=converter.to_payload(body))
-                    for at, body in enumerate(bodies, 1)
+                    for at, body in records
                 ],
-                last_offset=_offset(last),
             ),
         )
     )
@@ -938,18 +938,18 @@ async def test_read_pages_keep_their_sequence_and_cursor(
 
     completion = await _activate(
         instance,
-        _read_result(2, ["text"], 3),
-        _read_result(1, [], 4),
+        _read_result(2, (3, "text")),
+        _read_result(1),
         flags=flags,
         replaying=replaying,
     )
     assert [call.outcome for call in calls] == [
-        [([], _offset(4))],
+        [([], _offset(1))],
         [(["text"], _offset(3))],
         ["TypeError"],
     ]
     next_read = expected[0]
-    next_read.seq, next_read.after_offset = 3, _offset(4)
+    next_read.seq = 3
     assert list(completion.successful.commands) == [
         WorkflowCommand(read_stream=next_read)
     ]
@@ -964,7 +964,7 @@ async def test_read_pages_keep_their_sequence_and_cursor(
         replaying=replaying,
     )
     assert not completion.successful.commands
-    assert calls[0].outcome == [([], _offset(4)), reason]
+    assert calls[0].outcome == [([], _offset(1)), reason]
     assert not instance._streams._reads
     assert not (
         await _activate(
@@ -985,7 +985,7 @@ async def test_cancelled_reads_discard_later_results(
     expected: list[Any] = []
     if when == "after a page":
         await _activate(
-            instance, _read_result(1, [1], 1), flags=flags, replaying=replaying
+            instance, _read_result(1, (1, 1)), flags=flags, replaying=replaying
         )
         expected.append(([1], _offset(1)))
         seq = 2
@@ -997,7 +997,7 @@ async def test_cancelled_reads_discard_later_results(
     completion = await _activate(
         instance,
         *([cancel] if when == "with result" else []),
-        _read_result(seq, [2] if when == "with result" else ["not an integer"], 2),
+        _read_result(seq, (2, 2 if when == "with result" else "not an integer")),
         flags=flags,
         replaying=replaying,
     )
@@ -1025,7 +1025,7 @@ async def test_invalid_read_bodies_follow_recorded_activation_order(
         jobs.append(
             WorkflowActivationJob(signal_workflow=SignalWorkflow(signal_name="step"))
         )
-    jobs.append(_read_result(1, ["not an integer"], 1))
+    jobs.append(_read_result(1, (1, "not an integer")))
     completion = await _activate(instance, *jobs, flags=flags, replaying=replaying)
     # Single-batch Histories convert the body before the Signal can cancel its reader.
     failed = not cancelled or bool(flags)
@@ -1047,7 +1047,7 @@ class _ReadToTwoWorkflow:
         wait = None if seconds is None else timedelta(seconds=seconds)
         if how == "read_page":
             page = await stream.read_page(wait=wait)
-            return [page.records, page.last_offset]
+            return list(page.records)
         # A Stream has no end, so the reader stops at the writer's last Record, 2.
         found: list[Any] = []
         if how == "read":
@@ -1076,14 +1076,13 @@ async def test_a_read_goes_on_after_a_page_with_no_record() -> None:
         return WorkflowCommand(read_stream=command)
 
     def page(
-        seq: int, records: Sequence[int], last: int, wait_cut: bool = False
+        seq: int, records: Sequence[int], wait_cut: bool = False
     ) -> WorkflowActivationJob:
         stream_page = StreamPage(
             records=[
                 StreamRecord(offset=_offset(number), body=converter.to_payload(number))
                 for number in records
             ],
-            last_offset=_offset(last),
             wait_cut=wait_cut,
         )
         job = ResolveStreamRead(seq=seq, page=stream_page)
@@ -1106,35 +1105,34 @@ async def test_a_read_goes_on_after_a_page_with_no_record() -> None:
             instance = _new_instance(_ReadToTwoWorkflow, config)
             completion = await _activate(instance, start("read_page"))
             assert list(completion.successful.commands) == [read(1, 0)]
-            completion = await _activate(instance, page(1, [], 0, wait_cut=wait_cut))
-            assert result(completion) == [[], None]
+            completion = await _activate(instance, page(1, [], wait_cut=wait_cut))
+            assert result(completion) == []
 
     for how in ("read", "read_pages"):
         with failure_note(how):
             instance = _new_instance(_ReadToTwoWorkflow, config)
             completion = await _activate(instance, start(how))
             assert list(completion.successful.commands) == [read(1, 0)]
-            completion = await _activate(instance, page(1, [1], 1))
+            completion = await _activate(instance, page(1, [1]))
             assert list(completion.successful.commands) == [read(2, 1)]
             # A page with no Record doesn't end the reader, whether the read limit of
             # the task cut its wait or the whole wait passed.
-            completion = await _activate(instance, page(2, [], 1, wait_cut=True))
+            completion = await _activate(instance, page(2, [], wait_cut=True))
             assert list(completion.successful.commands) == [read(3, 1)]
-            completion = await _activate(instance, page(3, [], 1))
+            completion = await _activate(instance, page(3, []))
             assert list(completion.successful.commands) == [read(4, 1)]
-            completion = await _activate(instance, page(4, [2], 2))
+            completion = await _activate(instance, page(4, [2]))
             expected = [1, 2] if how == "read" else [[1], [], [], [2]]
             assert result(completion) == expected
 
-    flag = _WorkflowLogicFlag.USE_LAST_STREAM_RECORD_OFFSET
-    for replaying, flags, after in [(False, (), 1), (True, (), 0), (True, (flag,), 1)]:
+    # Older Histories may carry flag 4, which controlled reads without a page offset.
+    for flags in ((), (4,)):
         instance = _new_instance(_ReadToTwoWorkflow, config)
-        await _activate(instance, start("read_pages"), replaying=replaying, flags=flags)
+        await _activate(instance, start("read_pages"), replaying=True, flags=flags)
         completion = await _activate(
-            instance, page(1, [1], 0), replaying=replaying, flags=flags
+            instance, page(1, [1]), replaying=True, flags=flags
         )
-        assert list(completion.successful.commands) == [read(2, after)]
-        assert (flag in completion.successful.used_internal_flags) == (not replaying)
+        assert list(completion.successful.commands) == [read(2, 1)]
 
     # The first read of an iterator has the caller's wait. A later read has it too,
     # or the default of 1 minute when the caller gave none. A wait of zero stays.
@@ -1146,9 +1144,9 @@ async def test_a_read_goes_on_after_a_page_with_no_record() -> None:
                 instance = _new_instance(_ReadToTwoWorkflow, config)
                 completion = await _activate(instance, start(how, given))
                 assert list(completion.successful.commands) == [read(1, 0, given)]
-                completion = await _activate(instance, page(1, [1], 1))
+                completion = await _activate(instance, page(1, [1]))
                 assert list(completion.successful.commands) == [read(2, 1, later)]
-                completion = await _activate(instance, page(2, [], 1))
+                completion = await _activate(instance, page(2, []))
                 assert list(completion.successful.commands) == [read(3, 1, later)]
     # A single read has no default wait.
     instance = _new_instance(_ReadToTwoWorkflow, config)
