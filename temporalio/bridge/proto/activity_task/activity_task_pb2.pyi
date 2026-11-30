@@ -19,6 +19,7 @@ import google.protobuf.timestamp_pb2
 
 import temporalio.api.common.v1.message_pb2
 import temporalio.api.nexus.v1.message_pb2
+import temporalio.bridge.proto.common.common_pb2
 
 if sys.version_info >= (3, 10):
     import typing as typing_extensions
@@ -168,6 +169,7 @@ class Start(google.protobuf.message.Message):
     PROPAGATED_NEXUS_SERIALIZATION_CONTEXT_FIELD_NUMBER: builtins.int
     WORKFLOW_TASK_FIELD_NUMBER: builtins.int
     SCHEDULED_EVENT_ID_FIELD_NUMBER: builtins.int
+    LOCAL_ACTIVITY_ORIGIN_FIELD_NUMBER: builtins.int
     workflow_namespace: builtins.str
     """The namespace the workflow lives in"""
     workflow_type: builtins.str
@@ -265,6 +267,12 @@ class Start(google.protobuf.message.Message):
         Core runs locally keep the value. Unset for other activities.
         """
 
+    @property
+    def local_activity_origin(
+        self,
+    ) -> temporalio.bridge.proto.common.common_pb2.LocalActivityOrigin:
+        """Local Activity Stream writes keep their scheduling identity across retries."""
+
     def __init__(
         self,
         *,
@@ -300,6 +308,8 @@ class Start(google.protobuf.message.Message):
         | None = ...,
         workflow_task: global___WorkflowTaskAttempt | None = ...,
         scheduled_event_id: builtins.int = ...,
+        local_activity_origin: temporalio.bridge.proto.common.common_pb2.LocalActivityOrigin
+        | None = ...,
     ) -> None: ...
     def HasField(
         self,
@@ -308,6 +318,8 @@ class Start(google.protobuf.message.Message):
             b"current_attempt_scheduled_time",
             "heartbeat_timeout",
             b"heartbeat_timeout",
+            "local_activity_origin",
+            b"local_activity_origin",
             "priority",
             b"priority",
             "propagated_nexus_serialization_context",
@@ -349,6 +361,8 @@ class Start(google.protobuf.message.Message):
             b"input",
             "is_local",
             b"is_local",
+            "local_activity_origin",
+            b"local_activity_origin",
             "priority",
             b"priority",
             "propagated_nexus_serialization_context",
