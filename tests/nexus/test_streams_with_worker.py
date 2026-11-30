@@ -29,7 +29,11 @@ from temporalio.converter import (
     ExternalStorage,
 )
 from temporalio.exceptions import ApplicationError, StreamError
-from temporalio.nexus.system.stream_service import StreamIdConflictPolicy, StreamRef
+from temporalio.nexus.system.stream_service import (
+    ProducerKindWorkflow,
+    StreamIdConflictPolicy,
+    StreamRef,
+)
 from temporalio.testing import MemoryStreamStore
 from temporalio.worker import (
     ActivityInboundInterceptor,
@@ -276,6 +280,47 @@ async def test_two_activities_with_one_id_write_as_two_producers(
     producers = [record.producer.workflow_activity for record in page.records]
     assert [(p.activity_id, p.scheduled_event_id) for p in producers] == [
         ("one id", event.event_id) for event in scheduled
+    ]
+
+
+@workflow.defn
+class _WorkflowTaskProducerWorkflow:
+    @workflow.run
+    async def run(self, stream_id: str) -> None:
+        stream = workflow.get_stream(StreamRef[int](id=stream_id))
+        await stream.append(1)
+        await asyncio.sleep(0.1)
+        await stream.append(2)
+        await workflow.create_stream(id="after append", body_type=int)
+
+
+async def test_workflow_task_retries_write_as_one_producer(client: Client) -> None:
+    store = FaultStore()
+    client = stream_client(client, store)
+    stream = await client.create_stream(id="task producers", body_type=int)
+    # Fail the second task after it writes, so its retry writes to the same Stream.
+    store.faults["create_stream"].append(raises(ConnectionError("down")))
+    ran = await run(
+        client, RunOptions(_WorkflowTaskProducerWorkflow, [stream.ref.id], replay=True)
+    )
+    assert ran.result is None
+    [first, second] = _events(ran.history, EventType.EVENT_TYPE_WORKFLOW_TASK_COMPLETED)
+    [failed] = _events(ran.history, EventType.EVENT_TYPE_WORKFLOW_TASK_FAILED)
+    first_start = first.workflow_task_completed_event_attributes.started_event_id
+    page = await stream.read_page()
+    assert [record.body for record in page.records] == [1, 2, 2]
+    ids = []
+    for record in page.records:
+        assert record.producer and isinstance(
+            record.producer.kind, ProducerKindWorkflow
+        )
+        producer = record.producer.kind.value
+        assert producer.attempt
+        ids.append((producer.workflow_task_id, producer.attempt.started_event_id))
+    assert ids == [
+        (0, first_start),
+        (first_start, failed.workflow_task_failed_event_attributes.started_event_id),
+        (first_start, second.workflow_task_completed_event_attributes.started_event_id),
     ]
 
 

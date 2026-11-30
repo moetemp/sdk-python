@@ -215,6 +215,28 @@ async def _answer(call: Awaitable[Message]) -> Any:
         return err.reason
 
 
+async def test_workflow_attempt_fencing_is_scoped_to_each_task() -> None:
+    store = MemoryStreamStore(fence=True)
+    await store.create_stream(CreateStreamRequest(stream_id="s"), request_id="")
+
+    async def append(task_id: int, started: int, attempt: int) -> AppendRecordsResponse:
+        request = AppendRecordsRequest(
+            stream_id="s", records=[AppendRecord(body=Payload())]
+        )
+        producer = request.producer.workflow
+        producer.namespace, producer.workflow_id, producer.run_id = "ns", "wf", "run"
+        producer.workflow_task_id = task_id
+        producer.attempt.started_event_id = started
+        producer.attempt.attempt = attempt
+        return await store.append_records(request, request_id="")
+
+    await append(0, 11, 2)
+    await append(11, 19, 1)
+    # A delayed write from the first task still competes only with its own attempts.
+    await append(0, 11, 2)
+    assert await _answer(append(0, 3, 1)) == _FENCED
+
+
 async def test_the_memory_store_keeps_the_rules_of_the_redis_store() -> None:
     own = Runtime(telemetry=TelemetryConfig())
     for seed in range(150):
