@@ -21,13 +21,13 @@ def current_producer() -> Producer:
 
     The Producer of an Activity of a Workflow has the Activity id and the id of
     its ``ActivityTaskScheduled`` event. So a later Activity of the run that uses
-    the same Activity id is a separate Producer. A Local Activity whose retry
-    waits longer than its ``local_retry_threshold`` runs under a new sequence
-    number, and then writes as a new Producer unless the Workflow set
-    ``activity_id``.
+    the same Activity id is a separate Producer. A Local Activity's Producer
+    uses the Workflow Task id and Activity id from its original schedule.
+    Its retries keep both ids, including when a timer delays the retry.
 
     Raises:
-        RuntimeError: The caller isn't an Activity.
+        RuntimeError: The caller is outside an Activity or its Local Activity
+            scheduling metadata is unavailable.
 
     .. warning::
         This API is experimental and subject to change.

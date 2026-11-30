@@ -436,8 +436,11 @@ def _default_producer(writer: _WriterInfo) -> Any:
         workflow_run_id=writer.run_id if in_workflow else None,
         activity_run_id=None if in_workflow else writer.run_id,
         workflow_task=WorkflowTaskAttempt(
-            writer.event_id, writer.attempt + 1, writer.time
+            writer.event_id + 3, writer.attempt + 1, writer.time
         )
+        if writer.kind == "local_activity"
+        else None,
+        _local_activity_origin=(writer.event_id, "original")
         if writer.kind == "local_activity"
         else None,
         _scheduled_event_id=writer.event_id
@@ -464,8 +467,9 @@ def _expected_producer(writer: _WriterInfo) -> Producer:
     kind.activity_id = writer.activity_id
     kind.attempt.attempt = writer.attempt
     if writer.kind == "local_activity":
+        kind.workflow_task_id, kind.activity_id = writer.event_id, "original"
         task = kind.attempt.task
-        task.started_event_id, task.attempt = writer.event_id, writer.attempt + 1
+        task.started_event_id, task.attempt = writer.event_id + 3, writer.attempt + 1
         task.started_time.CopyFrom(time)
     else:
         kind.attempt.attempt_scheduled_time.CopyFrom(time)
@@ -478,6 +482,7 @@ def _expected_producer(writer: _WriterInfo) -> Producer:
     ("kind", "event_id"),
     [
         ("workflow", 7),
+        ("local_activity", 0),
         ("local_activity", 9),
         ("workflow_activity", 0),
         ("workflow_activity", 17),
@@ -502,6 +507,15 @@ def test_a_writer_keeps_its_identity_and_attempt(kind: str, event_id: int) -> No
     [stored] = converter.from_payloads(converter.to_payloads([producer]))
     assert as_producer(stored) == producer
     assert as_producer(producer) is producer
+
+
+def test_a_local_activity_requires_its_origin_to_identify_a_stream_producer() -> None:
+    activity = ActivityEnvironment()
+    activity.info = dataclasses.replace(
+        activity.info, is_local=True, workflow_task=WorkflowTaskAttempt(17, 2, None)
+    )
+    with pytest.raises(RuntimeError, match="no scheduling origin"):
+        activity.run(current_producer)
 
 
 def test_a_workflow_producer_preserves_the_task_id_and_attempt() -> None:

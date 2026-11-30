@@ -1,6 +1,7 @@
 from .external_data_pb2 import (
     LocalActivityMarkerData,
     PatchedMarkerData,
+    PendingLocalActivityOrigins,
     StreamAppendMarkerData,
     StreamAppendOffsets,
     StreamAppendOrigin,
@@ -14,6 +15,7 @@ from .external_data_pb2 import (
 __all__ = [
     "LocalActivityMarkerData",
     "PatchedMarkerData",
+    "PendingLocalActivityOrigins",
     "StreamAppendMarkerData",
     "StreamAppendOffsets",
     "StreamAppendOrigin",
