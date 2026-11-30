@@ -504,6 +504,15 @@ def test_a_writer_keeps_its_identity_and_attempt(kind: str, event_id: int) -> No
     assert as_producer(producer) is producer
 
 
+def test_a_workflow_producer_preserves_the_task_id_and_attempt() -> None:
+    proto = Producer()
+    task = proto.workflow
+    task.namespace, task.workflow_id, task.run_id = "ns", "workflow", "run"
+    task.workflow_task_id = 11
+    task.attempt.started_event_id, task.attempt.attempt = 37, 2
+    assert _producer_proto(as_producer(proto)) == proto
+
+
 def test_a_client_uses_one_producer_for_all_its_streams() -> None:
     service_client = Mock(spec=ServiceClient)
     config = StreamConfig(stores=[FaultStore()])

@@ -151,20 +151,84 @@ class StreamAppendMarkerData(google.protobuf.message.Message):
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
     APPENDS_FIELD_NUMBER: builtins.int
+    PENDING_ORIGIN_FIELD_NUMBER: builtins.int
     @property
     def appends(
         self,
     ) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[
         global___StreamAppendResult
     ]: ...
+    @property
+    def pending_origin(self) -> global___StreamAppendOrigin:
+        """Replay must resend outstanding writes with the original Producer, attempt and request id."""
+
     def __init__(
         self,
         *,
         appends: collections.abc.Iterable[global___StreamAppendResult] | None = ...,
+        pending_origin: global___StreamAppendOrigin | None = ...,
     ) -> None: ...
-    def ClearField(self, field_name: typing.Literal["appends", b"appends"]) -> None: ...
+    def HasField(
+        self, field_name: typing.Literal["pending_origin", b"pending_origin"]
+    ) -> builtins.bool: ...
+    def ClearField(
+        self,
+        field_name: typing.Literal[
+            "appends", b"appends", "pending_origin", b"pending_origin"
+        ],
+    ) -> None: ...
 
 global___StreamAppendMarkerData = StreamAppendMarkerData
+
+@typing.final
+class StreamAppendOrigin(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    FIRST_SEQ_FIELD_NUMBER: builtins.int
+    LAST_SEQ_FIELD_NUMBER: builtins.int
+    WORKFLOW_TASK_ID_FIELD_NUMBER: builtins.int
+    STARTED_EVENT_ID_FIELD_NUMBER: builtins.int
+    ATTEMPT_FIELD_NUMBER: builtins.int
+    STARTED_TIME_FIELD_NUMBER: builtins.int
+    first_seq: builtins.int
+    last_seq: builtins.int
+    workflow_task_id: builtins.int
+    started_event_id: builtins.int
+    attempt: builtins.int
+    @property
+    def started_time(self) -> google.protobuf.timestamp_pb2.Timestamp: ...
+    def __init__(
+        self,
+        *,
+        first_seq: builtins.int = ...,
+        last_seq: builtins.int = ...,
+        workflow_task_id: builtins.int = ...,
+        started_event_id: builtins.int = ...,
+        attempt: builtins.int = ...,
+        started_time: google.protobuf.timestamp_pb2.Timestamp | None = ...,
+    ) -> None: ...
+    def HasField(
+        self, field_name: typing.Literal["started_time", b"started_time"]
+    ) -> builtins.bool: ...
+    def ClearField(
+        self,
+        field_name: typing.Literal[
+            "attempt",
+            b"attempt",
+            "first_seq",
+            b"first_seq",
+            "last_seq",
+            b"last_seq",
+            "started_event_id",
+            b"started_event_id",
+            "started_time",
+            b"started_time",
+            "workflow_task_id",
+            b"workflow_task_id",
+        ],
+    ) -> None: ...
+
+global___StreamAppendOrigin = StreamAppendOrigin
 
 @typing.final
 class StreamAppendResult(google.protobuf.message.Message):
