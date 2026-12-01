@@ -37,6 +37,7 @@ from temporalio.converter import (
     StorageDriverActivityInfo,
     StorageDriverWorkflowInfo,
 )
+from temporalio.converter._payload_converter import _get_transfer_type_converter
 from temporalio.exceptions import StreamError
 from temporalio.nexus.system.stream_service import StreamService
 
@@ -230,6 +231,18 @@ class StreamConfig:
     leaving time for the Store to answer. An Activity that heartbeats between
     Records needs a wait below its heartbeat timeout, or a separate heartbeat task.
 
+    Workflow calls:
+
+    * The SDK selects a Store before each call, including replay. SDK Core handles
+      append and read. Create and describe use SDK Local Activities, which pass
+      through Worker interceptors.
+    * Appends are at-least-once. A Workflow Task retry can write its batch again.
+    * Store outages fail the Workflow Task. Workflow code gets no outage error.
+    * A missing Store fails the Workflow Task even if Workflow code catches the
+      error. A call not awaited before Workflow completion may not run.
+    * Workers read the limits at startup. A replacement client must have the same
+      limits and Store names.
+
     .. warning::
         This API is experimental and subject to change.
     """
@@ -245,6 +258,15 @@ class StreamConfig:
 
     Return an instance from :py:attr:`stores`. A selector is required with
     multiple Stores. Without one, the sole Store handles these calls.
+
+    Workflow calls invoke the selector before each command, including creates,
+    describes and replay. The selector must return the same Store for the same
+    call, must not block or perform I/O, and must be safe across threads. Core
+    receives the selected Store name with each command.
+
+    Replayed appends and reads fail with nondeterminism if their selected Store
+    differs from History. Create and describe use their recorded results. A
+    created Stream's ref includes its Store name, so later calls skip selection.
     """
 
     max_record_bytes: int = 1536 * 1024
@@ -358,6 +380,15 @@ _STORE_OPERATIONS: dict[str, tuple[str, _Message, _Message]] = {
 
 def _store_operation(name: str) -> tuple[str, _Message, _Message]:
     return _STORE_OPERATIONS[name]
+
+
+def _sdk_request_type(  # pyright: ignore[reportUnusedFunction]
+    name: str,
+) -> _Message:
+    operation = _STREAM_SERVICE.operation_definitions[name]
+    converter = _get_transfer_type_converter(operation.input_type)
+    assert converter and converter.transfer_type
+    return converter.transfer_type
 
 
 def _store_request(

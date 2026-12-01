@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{IntoPyDict, PyBytes, PyType};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use temporalio_sdk_core::StreamRuntimes;
 use temporalio_streams::proto::{
     sdk, AppendRecordsRequest, AppendRecordsResponse, CreateStreamRequest, CreateStreamResponse,
     DescribeStreamRequest, DescribeStreamResponse, ReadRecordsRequest, ReadRecordsResponse,
@@ -285,6 +286,30 @@ fn store_limits(
         .and_then(|limits| limits.with_max_batch_bytes(max_batch_bytes))
         .and_then(|limits| limits.with_max_batch_records(max_batch_records))
         .map_err(|err| PyValueError::new_err(err.message))
+}
+
+#[derive(FromPyObject)]
+pub(crate) struct WorkerStreams {
+    limits: Option<(usize, usize, usize)>,
+    stores: Vec<(String, Py<PyAny>)>,
+}
+
+impl WorkerStreams {
+    pub(crate) fn into_runtimes(
+        self,
+        task_locals: &Arc<OnceLock<pyo3_async_runtimes::TaskLocals>>,
+    ) -> PyResult<StreamRuntimes> {
+        let limits = (self.limits.map(store_limits).transpose()?).unwrap_or_default();
+        let runtimes = self.stores.into_iter().map(|(name, caller)| {
+            let store = PythonStore {
+                caller,
+                event_loop_task_locals: task_locals.clone(),
+            };
+            let runtime = StreamRuntime::new(Arc::new(store), limits);
+            (name, Arc::new(runtime))
+        });
+        Ok(StreamRuntimes::new(runtimes))
+    }
 }
 
 // Client and Workflow appends must enforce the same limits.
