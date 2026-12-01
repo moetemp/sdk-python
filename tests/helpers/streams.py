@@ -3,12 +3,19 @@
 import asyncio
 import collections
 import selectors
-from collections.abc import Awaitable, Callable, Coroutine, Iterator
+import uuid
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any, TypeVar
 
 from google.protobuf.message import Message
 
+from temporalio.api.common.v1 import Payload, Payloads
+from temporalio.api.enums.v1 import StreamErrorReason
+from temporalio.api.failure.v1 import ApplicationFailureInfo, Failure
+from temporalio.api.stream.v1 import StreamErrorDetails
 from temporalio.api.streamservice.v1 import (
     AppendRecordsRequest,
     AppendRecordsResponse,
@@ -24,13 +31,70 @@ from temporalio.client import (
     StreamConfig,
     StreamSelectContext,
     StreamStore,
+    WorkflowFailureError,
+    WorkflowHandle,
+    WorkflowHistory,
 )
 from temporalio.converter import (
     DataConverter,
+    PayloadCodec,
+    SerializationContext,
+    WithSerializationContext,
 )
 from temporalio.testing import MemoryStreamStore
+from temporalio.worker import Replayer, Worker
+from tests.helpers import new_worker
 
 _T = TypeVar("_T")
+
+CodecCall = tuple[str, SerializationContext | None, int]
+
+
+class ContextCodec(PayloadCodec, WithSerializationContext):
+    """Wraps each payload with the kind of its serialization context as a key, and
+    refuses to unwrap a payload with another key. ``calls`` logs the context and the
+    payload count of each call.
+    """
+
+    def __init__(
+        self,
+        calls: list[CodecCall] | None = None,
+        context: SerializationContext | None = None,
+    ) -> None:
+        self.calls: list[CodecCall] = [] if calls is None else calls
+        self._context = context
+
+    def with_context(self, context: SerializationContext) -> "ContextCodec":
+        return ContextCodec(self.calls, context)
+
+    async def encode(self, payloads: Sequence[Payload]) -> list[Payload]:
+        self.calls.append(("encode", self._context, len(payloads)))
+        return [wrapped(payload, self._context) for payload in payloads]
+
+    async def decode(self, payloads: Sequence[Payload]) -> list[Payload]:
+        self.calls.append(("decode", self._context, len(payloads)))
+        decoded: list[Payload] = []
+        for payload in payloads:
+            if payload.metadata.get("encoding") == b"test/wrapped":
+                key = wrapped(Payload(), self._context).metadata["context"]
+                assert payload.metadata["context"] == key, (
+                    f"{payload} isn't for {key!r}"
+                )
+                payload = Payload.FromString(payload.data)
+            decoded.append(payload)
+        return decoded
+
+
+def wrapped(payload: Payload, context: SerializationContext | None = None) -> Payload:
+    """Return ``payload`` as a :py:class:`ContextCodec` with ``context`` encodes it."""
+    return Payload(
+        metadata={
+            "encoding": b"test/wrapped",
+            "context": type(context).__name__.encode(),
+        },
+        data=payload.SerializeToString(),
+    )
+
 
 Fault = Callable[[Callable[[], Awaitable[Any]]], Awaitable[Any]]
 """What a :py:class:`FaultStore` does with one call. It gets the call of the memory Store."""
@@ -44,6 +108,15 @@ def failure_note(note: str) -> Iterator[None]:
     except BaseException as err:
         err.add_note(note)
         raise
+
+
+def raises(error: BaseException) -> Fault:
+    """Return a fault that fails a call, and doesn't call the memory Store."""
+
+    async def fault(_call: Callable[[], Awaitable[Any]]) -> Any:
+        raise error
+
+    return fault
 
 
 def answers(response: Message) -> Fault:
@@ -141,6 +214,32 @@ class FaultStore(StreamStore):
         return await call()
 
 
+def core_failure(reason: int, message: str = "The Store refused the call") -> Failure:
+    """Return the failure of a Stream job as SDK Core builds it, also for a reason
+    number that this SDK doesn't know.
+    """
+    unavailable = StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE
+    details = StreamErrorDetails(reason=reason)  # type: ignore[arg-type]
+    return Failure(
+        message=message,
+        application_failure_info=ApplicationFailureInfo(
+            type="stream_token",
+            non_retryable=reason != unavailable,
+            details=Payloads(
+                payloads=[
+                    Payload(
+                        metadata={
+                            "encoding": b"binary/protobuf",
+                            "messageType": details.DESCRIPTOR.full_name.encode(),
+                        },
+                        data=details.SerializeToString(),
+                    )
+                ]
+            ),
+        ),
+    )
+
+
 def stream_client(
     client: Client,
     *stores: StreamStore,
@@ -158,6 +257,72 @@ def stream_client(
     if data_converter:
         config["data_converter"] = data_converter
     return Client(**config)
+
+
+@dataclass
+class RunOptions:
+    """What :py:func:`run` runs, and on which Worker."""
+
+    workflow: Any
+    """The Workflow class."""
+
+    args: Sequence[Any] = ()
+    activities: Sequence[Callable[..., Any]] = ()
+    cached: bool = True
+    """If false, the Worker caches no run, so each Workflow Task replays its run."""
+
+    replay: bool = False
+    """Whether a ``Replayer`` with the Stream config of the client replays the History."""
+
+    task_timeout: timedelta | None = None
+    worker: Mapping[str, Any] = field(default_factory=dict)
+    """More options of the Worker."""
+
+    during: Callable[[WorkflowHandle[Any, Any], Worker], Awaitable[None]] | None = None
+    """Called once the Workflow has started, while its Worker runs."""
+
+
+@dataclass
+class Run:
+    """What a Workflow of :py:func:`run` did."""
+
+    result: Any
+    """The result of the Workflow, or the error that it failed with."""
+
+    history: WorkflowHistory
+
+
+async def run(client: Client, options: RunOptions) -> Run:
+    """Run a Workflow to its end on a new Worker."""
+    async with new_worker(
+        client,
+        options.workflow,
+        activities=options.activities,
+        max_cached_workflows=1000 if options.cached else 0,
+        **options.worker,
+    ) as worker:
+        handle = await client.start_workflow(
+            options.workflow.run,
+            args=options.args,
+            id=f"wf-{uuid.uuid4()}",
+            task_queue=worker.task_queue,
+            task_timeout=options.task_timeout,
+        )
+        if options.during:
+            await options.during(handle, worker)
+        result: Any
+        try:
+            result = await handle.result()
+        except WorkflowFailureError as err:
+            result = err
+    history = await handle.fetch_history()
+    if options.replay:
+        await Replayer(
+            workflows=[options.workflow],
+            data_converter=client.data_converter,
+            stream_config=client._config["stream_config"],
+        ).replay_workflow(history)
+    return Run(result, history)
 
 
 class _JumpingSelector(selectors.DefaultSelector):
