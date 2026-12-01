@@ -79,13 +79,14 @@ timeout, so the Store can answer before the timeout fails the read. An Activity 
 heartbeats between Records needs a `wait` shorter than its heartbeat timeout, or a
 separate heartbeat task.
 
-## Workflow calls
+Workflow reads can span Workflow Tasks. `stream_read_time` bounds how long a
+read keeps its task open. Each page adds a result to History. Short waits on an
+idle Stream can make History grow quickly. Store outages fail the Workflow Task
+without returning an error to Workflow code.
 
-- Appends are at-least-once. A Workflow Task retry can write its batch again, as a
-  later attempt of the same Producer.
-- A Store outage or a missing Store fails the Workflow Task, even if Workflow code
-  catches the error, so History never records a call that no Store served.
-- Core has no command for create and describe, so they run as Local Activities and
-  pass through Worker interceptors.
-- Await each call before the Workflow completes. Core can drop a call that's still
-  pending when the Workflow completes.
+Live Workflow pages default to 256 Records and 4 MiB, with a 16 MiB cap. A live
+read fails if a Record exceeds the Worker's `max_record_bytes`. Replay preserves
+recorded successes under smaller limits.
+
+Replay reads Records from the Store again. Retention must cover every replay
+and query. Values in Workflow state do not remove this Store dependency.
