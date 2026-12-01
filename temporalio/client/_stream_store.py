@@ -541,13 +541,8 @@ def _activity_target() -> StorageDriverActivityInfo | None:
 
 async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
     client: temporalio.client.Client,
-    *,
-    operation: str,
-    request: object,
-    request_id: str,
-    output_type: type[ReturnType],
-    rpc_timeout: timedelta | None,
-) -> ReturnType:
+    input: temporalio.client.StartNexusOperationInput[Any, ReturnType],
+) -> temporalio.client.NexusOperationHandle[ReturnType]:
     stream_config = client._config["stream_config"]
     if stream_config is None:
         raise ValueError(
@@ -559,7 +554,7 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
         data_converter.failure_converter,
     )
     proto_request = temporalio.nexus.system._support.model_to_proto(
-        request, *converters
+        input.arg, *converters
     )
     store = stream_config._store_for(
         _request_ref(proto_request), _activity_target(), client.namespace
@@ -568,18 +563,33 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
         store,
         stream_config._limits(),
         data_converter.payload_codec,
-        operation,
+        input.operation,
         proto_request,
-        request_id
+        str(input._stream_request_id)
         if isinstance(
             proto_request, (sdk.CreateStreamRequest, sdk.AppendRecordsRequest)
         )
         else None,
-        rpc_timeout,
+        input.rpc_timeout,
     )
-    return temporalio.nexus.system._support.model_from_proto(
-        response, output_type, *converters
+    result_type = (
+        input.result_type
+        or _STREAM_SERVICE.operation_definitions[input.operation].output_type
     )
+    handle: temporalio.client.NexusOperationHandle[ReturnType] = (
+        temporalio.client.NexusOperationHandle(
+            client,
+            input.id,
+            result_type=result_type,
+            endpoint=input.endpoint,
+            service=input.service,
+            operation=input.operation,
+        )
+    )
+    handle._known_outcome = temporalio.nexus.system._support.model_from_proto(
+        response, result_type, *converters
+    )
+    return handle
 
 
 class _StoreCaller:  # pyright: ignore[reportUnusedClass]

@@ -1584,27 +1584,13 @@ class _ClientImpl(  # pyright: ignore[reportUnusedClass]
 
     ### Nexus operation calls
 
-    async def _execute_system_nexus_operation(
+    async def _start_system_nexus_operation(
         self,
-        *,
-        service: str,
-        operation: str,
-        request: object,
-        request_id: str,
-        output_type: type[ReturnType],
-        rpc_metadata: Mapping[str, str | bytes] | None,
-        rpc_timeout: timedelta | None,
-    ) -> ReturnType:
-        if service != _STREAM_SERVICE.name:
-            raise ValueError(f"unsupported System Nexus service: {service}")
-        return await _call_stream_store(
-            self._client,
-            operation=operation,
-            request=request,
-            request_id=request_id,
-            output_type=output_type,
-            rpc_timeout=rpc_timeout,
-        )
+        input: StartNexusOperationInput[Any, ReturnType],
+    ) -> NexusOperationHandle[ReturnType]:
+        if input.service != _STREAM_SERVICE.name:
+            raise ValueError(f"unsupported System Nexus service: {input.service}")
+        return await _call_stream_store(self._client, input)
 
     async def start_nexus_operation(
         self, input: StartNexusOperationInput
