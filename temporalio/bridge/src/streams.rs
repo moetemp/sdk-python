@@ -6,6 +6,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyBytes, PyType};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 use temporalio_sdk_core::StreamRuntimes;
 use temporalio_streams::proto::{
     AppendRecordsRequest, AppendRecordsResponse, CreateStreamRequest, CreateStreamResponse,
@@ -203,6 +204,7 @@ fn store_limits(
 pub(crate) struct WorkerStreams {
     limits: Option<(usize, usize, usize)>,
     stores: Vec<(String, Py<PyAny>)>,
+    read_time_millis: Option<u64>,
 }
 
 impl WorkerStreams {
@@ -219,6 +221,11 @@ impl WorkerStreams {
             let runtime = StreamRuntime::new(Arc::new(store), limits);
             (name, Arc::new(runtime))
         });
-        StreamRuntimes::new(runtimes).map_err(|err| PyValueError::new_err(err.to_string()))
+        let mut runtimes =
+            StreamRuntimes::new(runtimes).map_err(|err| PyValueError::new_err(err.to_string()))?;
+        if let Some(millis) = self.read_time_millis {
+            runtimes.settings.read_time = Some(Duration::from_millis(millis));
+        }
+        Ok(runtimes)
     }
 }
