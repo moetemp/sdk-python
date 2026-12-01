@@ -447,7 +447,7 @@ def _plan(
                 ref=StreamRef(id=call.stream, store=history_store),
                 created=seq % 2 == 0,
             )
-            outcome = (history_store, seq % 2 == 0 or None)
+            outcome = (history_store, seq % 2 == 0)
         activity = command.schedule_local_activity
         activity.seq = seq
         activity.activity_id = str(seq)
