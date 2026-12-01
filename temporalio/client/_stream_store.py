@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
+import google.protobuf.message
+
+from temporalio.api.enums.v1 import StreamErrorReason
 from temporalio.api.streamservice.v1 import (
     AppendRecordsRequest,
     AppendRecordsResponse,
@@ -20,6 +26,9 @@ from temporalio.converter import (
     StorageDriverActivityInfo,
     StorageDriverWorkflowInfo,
 )
+from temporalio.exceptions import StreamError
+
+logger = logging.getLogger(__name__)
 
 
 class StreamStore(ABC):
@@ -273,3 +282,90 @@ class StreamConfig:
                 )
             by_name[name] = store
         object.__setattr__(self, "_by_name", by_name)
+
+
+_Message = type[google.protobuf.message.Message]
+
+_STORE_OPERATIONS: dict[str, tuple[str, _Message, _Message]] = {
+    "CreateStream": ("create_stream", CreateStreamRequest, CreateStreamResponse),
+    "AppendRecords": ("append_records", AppendRecordsRequest, AppendRecordsResponse),
+    "ReadRecords": ("read_records", ReadRecordsRequest, ReadRecordsResponse),
+    "DescribeStream": (
+        "describe_stream",
+        DescribeStreamRequest,
+        DescribeStreamResponse,
+    ),
+}
+
+
+def _store_operation(name: str) -> tuple[str, _Message, _Message]:
+    return _STORE_OPERATIONS[name]
+
+
+async def _call_method(
+    store: StreamStore,
+    operation: str,
+    request: google.protobuf.message.Message,
+    request_id: str | None,
+) -> google.protobuf.message.Message:
+    """Translate Store exceptions before Core decides whether to retry."""
+    method, _, response_type = _store_operation(operation)
+    call = getattr(store, method)
+    try:
+        if request_id is None:
+            response = await call(request)
+        else:
+            response = await call(request, request_id=request_id)
+    except StreamError:
+        raise
+    except Exception as err:
+        raise StreamError(
+            f"The Stream Store '{store.name()}' failed the {operation} call "
+            f"with {type(err).__name__}: {err}",
+            reason=StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE,
+        ) from err
+    if not isinstance(response, response_type):
+        raise StreamError(
+            f"The Stream Store '{store.name()}' answered the {operation} call with "
+            f"{type(response).__name__}, not with {response_type.__name__}",
+            reason=StreamErrorReason.STREAM_ERROR_REASON_STORE_CORRUPT,
+        )
+    return response
+
+
+class _StoreCaller:  # pyright: ignore[reportUnusedClass]
+    """Keep Store calls on the Python event loop so Core can cancel them."""
+
+    def __init__(self, store: Callable[[], StreamStore]) -> None:
+        """Resolve the Store at each call so client replacement takes effect."""
+        self._store = store
+
+    async def call(
+        self,
+        operation: str,
+        request: bytes,
+        request_id: str | None,
+        on_task: Callable[[asyncio.Task[Any]], None],
+    ) -> bytes:
+        """Register the Python task before any Store work can start.
+
+        ``on_task`` raises :py:class:`asyncio.CancelledError` if Core already
+        dropped the call.
+        """
+        task = asyncio.current_task()
+        assert task
+        on_task(task)
+        _, request_type, _ = _store_operation(operation)
+        try:
+            response = await _call_method(
+                self._store(), operation, request_type.FromString(request), request_id
+            )
+        except StreamError as err:
+            unavailable = StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE
+            if err.reason == unavailable and err.__cause__:
+                # Core keeps only the text of the error, so the traceback is logged here.
+                logger.warning(
+                    "Stream Store failed the %s call", operation, exc_info=err.__cause__
+                )
+            raise
+        return response.SerializeToString()
