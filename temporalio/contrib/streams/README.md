@@ -49,6 +49,11 @@ Workflow code doesn't use the appender. It passes all its values to one `append`
 `as_producer` to restore it from heartbeat details. Pass the restored value as
 `append(..., producer=...)` when resumed work must keep that Producer.
 
+A `WorkflowProducer` includes `workflow_task_id` so readers can distinguish
+retries from separate Workflow Tasks. Core sets it to the started event ID of the
+last completed Workflow Task, or zero for the first task. Each retry has its own
+`attempt`.
+
 ## Read a Stream
 
 A read needs a body type to decode the Records, so pass `body_type=` or a typed ref
