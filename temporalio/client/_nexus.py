@@ -32,6 +32,7 @@ from ._interceptor import (
     StartNexusOperationInput,
     TerminateNexusOperationInput,
 )
+from ._stream_store import _STREAM_SERVICE
 
 if TYPE_CHECKING:
     from ._client import Client
@@ -1123,8 +1124,6 @@ class _NexusClient(NexusClient[NexusServiceType]):  # pyright: ignore[reportUnus
         )
         # Dispatch before the generic chain so Stream calls expose their response,
         # not an implementation-only Nexus start/result lifecycle.
-        from ._stream_store import _STREAM_SERVICE
-
         if (
             temporalio.nexus.system.is_system_endpoint(input.endpoint)
             and input.service == _STREAM_SERVICE.name
