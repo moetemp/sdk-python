@@ -40,6 +40,7 @@ from temporalio.converter import (
 from temporalio.converter._payload_converter import _get_transfer_type_converter
 from temporalio.exceptions import StreamError
 from temporalio.nexus.system.stream_service import StreamService
+from temporalio.types import ReturnType
 
 logger = logging.getLogger(__name__)
 
@@ -540,8 +541,13 @@ def _activity_target() -> StorageDriverActivityInfo | None:
 
 async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
     client: temporalio.client.Client,
-    input: temporalio.client.StartNexusOperationInput,
-) -> temporalio.client.NexusOperationHandle[Any]:
+    *,
+    operation: str,
+    request: object,
+    request_id: str,
+    output_type: type[ReturnType],
+    rpc_timeout: timedelta | None,
+) -> ReturnType:
     stream_config = client._config["stream_config"]
     if stream_config is None:
         raise ValueError(
@@ -552,37 +558,28 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
         data_converter.payload_converter,
         data_converter.failure_converter,
     )
-    request = temporalio.nexus.system._support.model_to_proto(input.arg, *converters)
-    store = stream_config._store_for(
-        _request_ref(request), _activity_target(), client.namespace
+    proto_request = temporalio.nexus.system._support.model_to_proto(
+        request, *converters
     )
-    request_id = None
-    if isinstance(request, (sdk.CreateStreamRequest, sdk.AppendRecordsRequest)):
-        request_id = str(input._stream_request_id)
+    store = stream_config._store_for(
+        _request_ref(proto_request), _activity_target(), client.namespace
+    )
     response = await _call_store(
         store,
         stream_config._limits(),
         data_converter.payload_codec,
-        input.operation,
-        request,
-        request_id,
-        input.rpc_timeout,
-    )
-    result_type: Any = input.result_type
-    handle: temporalio.client.NexusOperationHandle[Any] = (
-        temporalio.client.NexusOperationHandle(
-            client,
-            input.id,
-            result_type=result_type,
-            endpoint=input.endpoint,
-            service=input.service,
-            operation=input.operation,
+        operation,
+        proto_request,
+        request_id
+        if isinstance(
+            proto_request, (sdk.CreateStreamRequest, sdk.AppendRecordsRequest)
         )
+        else None,
+        rpc_timeout,
     )
-    handle._known_outcome = temporalio.nexus.system._support.model_from_proto(
-        response, result_type, *converters
+    return temporalio.nexus.system._support.model_from_proto(
+        response, output_type, *converters
     )
-    return handle
 
 
 class _StoreCaller:  # pyright: ignore[reportUnusedClass]

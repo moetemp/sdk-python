@@ -1,0 +1,1 @@
+Route client and Activity Stream calls through operation-specific outbound interceptor hooks that return response models, without invoking generic Nexus start or result hooks. Preserve request IDs across interceptor retries.

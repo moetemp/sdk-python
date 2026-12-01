@@ -8,7 +8,7 @@ import pickle
 import pkgutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any, cast
@@ -51,9 +51,11 @@ from temporalio.nexus.system.stream_service import (
 from temporalio.nexus.system.stream_service import (
     StreamIdConflictPolicy as ConflictPolicy,
 )
+from temporalio.nexus.system.stream_service import models as stream_models
 from temporalio.service import ServiceClient
 from temporalio.testing import ActivityEnvironment
 from temporalio.testing._stream_store import _MemoryStreams
+from temporalio.types import ReturnType
 from temporalio.worker._workflow_streams import _stream_error_from_failure
 from tests.helpers.streams import (
     FaultStore,
@@ -101,15 +103,47 @@ class _RecordingOutbound(temporalio.client.OutboundInterceptor):
         super().__init__(next)
         self._stores = stores
 
+    async def _record(self, request: Any, call: Awaitable[ReturnType]) -> ReturnType:
+        ref = getattr(request, "stream_ref", None) or request.ref
+        before = ref.store
+        try:
+            return await call
+        finally:
+            self._stores.append((before, ref.store))
+
+    async def create_stream(
+        self, request: stream_models.CreateStreamRequest[Any], **kwargs: Any
+    ) -> stream_models.CreateStreamResult[Any]:
+        return await self._record(request, self.next.create_stream(request, **kwargs))
+
+    async def append_records(
+        self, request: stream_models.AppendRecordsRequest[Any], **kwargs: Any
+    ) -> stream_models.AppendRecordsResponse:
+        return await self._record(request, self.next.append_records(request, **kwargs))
+
+    async def read_records(
+        self, request: stream_models.ReadRecordsRequest[Any], **kwargs: Any
+    ) -> stream_models.ReadRecordsResponse[Any]:
+        return await self._record(request, self.next.read_records(request, **kwargs))
+
+    async def describe_stream(
+        self, request: stream_models.DescribeStreamRequest[Any], **kwargs: Any
+    ) -> stream_models.DescribeStreamResponse:
+        return await self._record(request, self.next.describe_stream(request, **kwargs))
+
     async def start_nexus_operation(
         self, input: temporalio.client.StartNexusOperationInput
     ) -> NexusOperationHandle[Any]:
-        ref = getattr(input.arg, "stream_ref", None) or input.arg.ref
-        before = ref.store
-        try:
-            return await self.next.start_nexus_operation(input)
-        finally:
-            self._stores.append((before, ref.store))
+        raise AssertionError(
+            "Stream calls must bypass generic Nexus start interception"
+        )
+
+    async def get_nexus_operation_result(
+        self, input: temporalio.client.GetNexusOperationResultInput
+    ) -> Any:
+        raise AssertionError(
+            "Stream calls must bypass generic Nexus result interception"
+        )
 
 
 def _producer_proto(producer: Any) -> Producer:
@@ -245,6 +279,73 @@ async def test_a_client_without_stream_config_does_not_call_the_server() -> None
     assert not service_client.mock_calls
 
 
+async def test_a_stream_hook_can_change_the_request_and_response() -> None:
+    metadata: dict[str, str | bytes] = {"key": "value", "binary": b"value"}
+    timeout = timedelta(seconds=3)
+    received: list[tuple[str, object, object, object]] = []
+
+    class Edit(temporalio.client.OutboundInterceptor):
+        async def create_stream(
+            self,
+            request: stream_models.CreateStreamRequest[Any],
+            **kwargs: Any,
+        ) -> stream_models.CreateStreamResult[Any]:
+            received.append(
+                (
+                    kwargs["request_id"],
+                    kwargs["output_type"],
+                    kwargs["rpc_metadata"],
+                    kwargs["rpc_timeout"],
+                )
+            )
+            response = await super().create_stream(
+                dataclasses.replace(
+                    request,
+                    stream_ref=dataclasses.replace(request.stream_ref, id="changed"),
+                ),
+                **kwargs,
+            )
+            return dataclasses.replace(response, created=False)
+
+    store = FaultStore()
+    client = Client(
+        Mock(spec=ServiceClient),
+        stream_config=StreamConfig([store]),
+        interceptors=[_Interceptor(Edit)],
+    )
+    stream = await client.create_stream(
+        id="original",
+        body_type=int,
+        rpc_metadata=metadata,
+        rpc_timeout=timeout,
+    )
+    assert stream.ref.id == "changed"
+    assert stream.created is False
+    assert store.requests == [proto.CreateStreamRequest(stream_id="changed")]
+    assert received == [
+        (
+            store.calls[0][1],
+            stream_models.CreateStreamResult[int],
+            metadata,
+            timeout,
+        )
+    ]
+
+
+async def test_a_stream_hook_can_return_without_calling_the_store() -> None:
+    class Cached(temporalio.client.OutboundInterceptor):
+        async def describe_stream(
+            self, request: stream_models.DescribeStreamRequest[Any], **kwargs: Any
+        ) -> stream_models.DescribeStreamResponse:
+            return stream_models.DescribeStreamResponse(last_offset=b"cached")
+
+    service_client = Mock(spec=ServiceClient)
+    client = Client(service_client, interceptors=[_Interceptor(Cached)])
+    response = await client.get_stream(StreamRef[int](id="s")).describe()
+    assert response.last_offset == b"cached"
+    assert not service_client.mock_calls
+
+
 async def test_a_created_stream_keeps_its_selected_store() -> None:
     a, b = FaultStore("a"), FaultStore("b")
     selected = a
@@ -267,15 +368,27 @@ async def test_a_created_stream_keeps_its_selected_store() -> None:
 
 async def test_a_client_retry_recovers_a_lost_store_answer() -> None:
     class Retry(temporalio.client.OutboundInterceptor):
-        async def start_nexus_operation(
-            self, input: temporalio.client.StartNexusOperationInput
-        ) -> NexusOperationHandle[Any]:
+        async def _retry(self, call: Callable[[], Awaitable[ReturnType]]) -> ReturnType:
             try:
-                return await self.next.start_nexus_operation(dataclasses.replace(input))
+                return await call()
             except StreamError as err:
                 if err.reason != _UNAVAILABLE:
                     raise
-            return await self.next.start_nexus_operation(dataclasses.replace(input))
+            return await call()
+
+        async def create_stream(
+            self, request: stream_models.CreateStreamRequest[Any], **kwargs: Any
+        ) -> stream_models.CreateStreamResult[Any]:
+            return await self._retry(
+                lambda: self.next.create_stream(dataclasses.replace(request), **kwargs)
+            )
+
+        async def append_records(
+            self, request: stream_models.AppendRecordsRequest[Any], **kwargs: Any
+        ) -> stream_models.AppendRecordsResponse:
+            return await self._retry(
+                lambda: self.next.append_records(dataclasses.replace(request), **kwargs)
+            )
 
     store = FaultStore()
     store.faults["create_stream"].append(loses_answer())
@@ -359,10 +472,9 @@ class _FakeReads(temporalio.client.OutboundInterceptor):
         self.starts: list[int] = []
         self.waits: list[timedelta | None] = []
 
-    async def start_nexus_operation(
-        self, input: temporalio.client.StartNexusOperationInput
-    ) -> NexusOperationHandle[Any]:
-        request: ReadRecordsRequest[int] = input.arg
+    async def read_records(
+        self, request: ReadRecordsRequest[Any], **kwargs: Any
+    ) -> ReadRecordsResponse[Any]:
         self.starts.append(int.from_bytes(request.after_offset or b"", "big"))
         self.waits.append(request.wait)
         records = [
@@ -370,9 +482,7 @@ class _FakeReads(temporalio.client.OutboundInterceptor):
             for at in next(self.pages)
         ]
         page = ReadRecordsResponse(records=records)
-        handle: NexusOperationHandle[Any] = NexusOperationHandle(Mock(), input.id)
-        handle._known_outcome = page
-        return handle
+        return page
 
 
 @pytest.mark.parametrize("wait", [None, timedelta(0), timedelta(seconds=5)])

@@ -17,6 +17,10 @@ import temporalio.converter
 import temporalio.converter._search_attributes
 import temporalio.exceptions
 import temporalio.nexus._util
+import temporalio.nexus.system
+from temporalio.nexus.system.stream_service.client._system_nexus_interceptor import (
+    _execute_system_nexus_operation,
+)
 from temporalio.types import NexusServiceType, ReturnType
 
 from ._helpers import _decode_user_metadata
@@ -1098,27 +1102,54 @@ class _NexusClient(NexusClient[NexusServiceType]):  # pyright: ignore[reportUnus
             result_type if isinstance(operation, str) else output_type
         )
 
-        return await self._client._impl.start_nexus_operation(
-            StartNexusOperationInput(
-                operation=op_name,
-                arg=arg,
-                id=id,
-                endpoint=self._endpoint,
-                service=self._service_name,
-                result_type=final_result_type,
-                schedule_to_close_timeout=schedule_to_close_timeout,
-                schedule_to_start_timeout=schedule_to_start_timeout,
-                start_to_close_timeout=start_to_close_timeout,
-                id_reuse_policy=id_reuse_policy,
-                id_conflict_policy=id_conflict_policy,
-                search_attributes=search_attributes,
-                summary=summary,
-                headers=dict(headers) if headers else {},
-                rpc_metadata=rpc_metadata,
-                rpc_timeout=rpc_timeout,
-                completion_callbacks=completion_callbacks,
-            )
+        input = StartNexusOperationInput(
+            operation=op_name,
+            arg=arg,
+            id=id,
+            endpoint=self._endpoint,
+            service=self._service_name,
+            result_type=final_result_type,
+            schedule_to_close_timeout=schedule_to_close_timeout,
+            schedule_to_start_timeout=schedule_to_start_timeout,
+            start_to_close_timeout=start_to_close_timeout,
+            id_reuse_policy=id_reuse_policy,
+            id_conflict_policy=id_conflict_policy,
+            search_attributes=search_attributes,
+            summary=summary,
+            headers=dict(headers) if headers else {},
+            rpc_metadata=rpc_metadata,
+            rpc_timeout=rpc_timeout,
+            completion_callbacks=completion_callbacks,
         )
+        # Dispatch before the generic chain so Stream calls expose their response,
+        # not an implementation-only Nexus start/result lifecycle.
+        from ._stream_store import _STREAM_SERVICE
+
+        if (
+            temporalio.nexus.system.is_system_endpoint(input.endpoint)
+            and input.service == _STREAM_SERVICE.name
+        ):
+            response: Any = await _execute_system_nexus_operation(
+                self._client._impl,
+                service=input.service,
+                operation=input.operation,
+                request=input.arg,
+                request_id=str(input._stream_request_id),
+                output_type=final_result_type or type(None),
+                rpc_metadata=input.rpc_metadata,
+                rpc_timeout=input.rpc_timeout,
+            )
+            handle: NexusOperationHandle[Any] = NexusOperationHandle(
+                self._client,
+                input.id,
+                result_type=final_result_type,
+                endpoint=input.endpoint,
+                service=input.service,
+                operation=input.operation,
+            )
+            handle._known_outcome = response
+            return handle
+        return await self._client._impl.start_nexus_operation(input)
 
     async def execute_operation(
         self,
