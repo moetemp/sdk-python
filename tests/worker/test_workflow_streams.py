@@ -440,7 +440,7 @@ class _ReuseStreamWorkflow:
 
 
 @pytest.mark.parametrize("intercepted", [False, True])
-async def test_create_preserves_the_recorded_existing_stream_result(
+async def test_create_reports_an_existing_stream_as_not_created(
     intercepted: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def existing(_self: Any, request: Any, _output_type: Any = None) -> Any:
@@ -450,12 +450,7 @@ async def test_create_preserves_the_recorded_existing_stream_result(
 
     if intercepted:
         monkeypatch.setattr(_RecordingOutbound, "start_create_stream", existing)
-    flag = _WorkflowLogicFlag.REPORT_EXISTING_STREAM_AS_FALSE
-    for replaying, flags, expected in [
-        (False, (), False),
-        (True, (), None),
-        (True, (flag,), False),
-    ]:
+    for replaying in (False, True):
         instance = _new_instance(
             _ReuseStreamWorkflow,
             StreamConfig([MemoryStreamStore(name="b")]),
@@ -465,7 +460,6 @@ async def test_create_preserves_the_recorded_existing_stream_result(
             instance,
             WorkflowActivationJob(initialize_workflow=InitializeWorkflow()),
             replaying=replaying,
-            flags=flags,
         )
         if not intercepted:
             [schedule] = completion.successful.commands
@@ -477,16 +471,13 @@ async def test_create_preserves_the_recorded_existing_stream_result(
                     created=False,
                 ),
                 replaying=replaying,
-                flags=flags,
             )
         [command] = completion.successful.commands
         assert command.HasField("complete_workflow_execution")
         payload = command.complete_workflow_execution.result
         assert (
-            temporalio.converter.PayloadConverter.default.from_payload(payload)
-            is expected
+            temporalio.converter.PayloadConverter.default.from_payload(payload) is False
         )
-        assert (flag in completion.successful.used_internal_flags) == (not replaying)
 
 
 @pytest.mark.parametrize("replaying", [False, True])
