@@ -12,19 +12,39 @@ from google.protobuf.duration_pb2 import Duration
 from google.protobuf.message import Message
 from google.protobuf.timestamp_pb2 import Timestamp
 
-import temporalio.api.common.v1
-import temporalio.api.enums.v1
-import temporalio.api.stream.v1
-import temporalio.api.streamservice.v1
-import temporalio.exceptions
-import temporalio.streams
-import temporalio.testing
+from temporalio.api.common.v1 import Payload
+from temporalio.api.enums.v1 import (
+    StreamErrorReason,
+    StreamIdConflictPolicy,
+)
+from temporalio.api.stream.v1 import (
+    ActivityAttempt,
+    AppendRecord,
+    LocalActivityAttempt,
+    Producer,
+    StreamRecord,
+    WorkflowTaskAttempt,
+)
+from temporalio.api.streamservice.v1 import (
+    AppendRecordsRequest,
+    AppendRecordsResponse,
+    CreateStreamRequest,
+    CreateStreamResponse,
+    DescribeStreamRequest,
+    DescribeStreamResponse,
+    ReadRecordsRequest,
+    ReadRecordsResponse,
+)
+from temporalio.client._stream_store import _StoreCaller
+from temporalio.exceptions import StreamError
+from temporalio.streams import StreamStoreCallContext
+from temporalio.testing import MemoryStreamStore
 from tests.helpers.streams import failure_note, run_with_virtual_clock
 
 _NOT_FOUND = temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_NOT_FOUND
 _EXPIRED = temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_EXPIRED
 _FENCED = temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_FENCED
-_CALL = temporalio.streams.StreamStoreCallContext()
+_CALL = StreamStoreCallContext()
 
 # The attempts of each attempt message, earliest first. Where a later attempt wins on
 # one field, its fields after that one are lower. So a Store that compares the fields
@@ -371,9 +391,7 @@ def test_a_stream_expires_after_its_retention_from_its_create_or_last_write() ->
                     describe = temporalio.api.streamservice.v1.DescribeStreamRequest(
                         stream_id=_S
                     )
-                    answer = await _answer(
-                        streams.describe_stream(describe, context=_CALL)
-                    )
+                    answer = await _answer(streams.describe_stream(describe, context=_CALL))
                     expected = temporalio.api.streamservice.v1.DescribeStreamResponse
                 case _:
                     use_existing = temporalio.api.enums.v1.StreamIdConflictPolicy.STREAM_ID_CONFLICT_POLICY_USE_EXISTING
@@ -381,9 +399,7 @@ def test_a_stream_expires_after_its_retention_from_its_create_or_last_write() ->
                         stream_id=_S, id_conflict_policy=use_existing
                     )
                     answer = await _answer(
-                        streams.create_stream(
-                            create, request_id=rng.choice("cd"), context=_CALL
-                        )
+                        streams.create_stream(create, request_id=rng.choice("cd"), context=_CALL)
                     )
                     expected = temporalio.api.streamservice.v1.CreateStreamResponse
             if expired:
@@ -418,9 +434,7 @@ def test_a_read_waits_for_a_write_its_timeout_or_expiry(
             request_id="",
             context=_CALL,
         )
-        first = await streams.append_records(
-            _client_append(), request_id="", context=_CALL
-        )
+        first = await streams.append_records(_client_append(), request_id="", context=_CALL)
         request = temporalio.api.streamservice.v1.ReadRecordsRequest(
             stream_id=_S, after_offset=first.last_offset, wait=Duration(seconds=wait)
         )
@@ -444,3 +458,19 @@ def test_a_read_waits_for_a_write_its_timeout_or_expiry(
             assert record.offset > first.last_offset
 
     run_with_virtual_clock(script())
+
+
+async def test_a_dropped_store_call_never_reaches_the_store() -> None:
+    asked: list[str] = []
+
+    def store() -> MemoryStreamStore:
+        asked.append("store")
+        return MemoryStreamStore()
+
+    def on_task(_task: asyncio.Task[Any]) -> None:
+        raise asyncio.CancelledError
+
+    request = DescribeStreamRequest(stream_id=_S).SerializeToString()
+    with pytest.raises(asyncio.CancelledError):
+        await _StoreCaller(store).call("DescribeStream", request, None, on_task)
+    assert not asked
