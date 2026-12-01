@@ -45,3 +45,4 @@ class WorkerStreams:
     """The settings of single Stores, by Store name, in the form of :py:attr:`settings`."""
     stores: Sequence[tuple[str, StoreCaller]]
     """The caller of each Stream Store that Workflow code can use, by Store name."""
+    read_time_millis: int | None
