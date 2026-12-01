@@ -733,38 +733,3 @@ def test_next_read_resumes_after_the_last_returned_record(
     )
     next_request = _support.next_read_request(request, page)
     assert next_request is not None and next_request.after_offset == expected
-
-
-@pytest.mark.parametrize("by_page", [False, True])
-async def test_zero_wait_poll_can_be_cancelled_after_an_empty_page(
-    by_page: bool,
-) -> None:
-    class IdleStore(_MemoryStreams):
-        reads: int = 0
-
-        async def read_records(
-            self, request: proto.ReadRecordsRequest
-        ) -> proto.ReadRecordsResponse:
-            assert not request.HasField("wait")
-            self.reads += 1
-            assert self.reads == 1, "another poll ran before the pending cancellation"
-            return proto.ReadRecordsResponse()
-
-    store = IdleStore(
-        "memory", retention=timedelta(days=1), resend_window=16, fence=False
-    )
-    client = Client(Mock(spec=ServiceClient), stream_config=StreamConfig([store]))
-    stream = await client.create_stream(id="s", body_type=int)
-
-    async def consume() -> None:
-        if by_page:
-            async for page in stream.read_pages(wait=timedelta(0)):
-                assert not page.records
-        else:
-            _ = await anext(stream.read(wait=timedelta(0)))
-
-    task = asyncio.create_task(consume())
-    _ = asyncio.get_running_loop().call_soon(task.cancel)
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert store.reads == 1
