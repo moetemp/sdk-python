@@ -23,6 +23,7 @@ import temporalio.api.enums.v1.failed_cause_pb2
 import temporalio.api.enums.v1.workflow_pb2
 import temporalio.api.failure.v1.message_pb2
 import temporalio.api.nexus.v1.message_pb2
+import temporalio.api.stream.v1.message_pb2
 import temporalio.api.update.v1.message_pb2
 import temporalio.bridge.proto.activity_result.activity_result_pb2
 import temporalio.bridge.proto.child_workflow.child_workflow_pb2
@@ -66,12 +67,13 @@ class WorkflowActivation(google.protobuf.message.Message):
      this to ensure the LA resolution happens after that cancel (or whatever else it may be) as it
      normally would have when executing.
     * Stream results go with the local activity resolutions, for the same reason. Core records a
-     Stream result in a `core_stream_append` marker, which History has after the
-     `WorkflowTaskCompleted` event of its task. A replay must give the result before it reaches
+     Stream result in a `core_stream_append` or `core_stream_read` marker, which History has after
+     the `WorkflowTaskCompleted` event of its task. A replay must give the result before it reaches
      that event, so it scans ahead in History for the marker, as for a local activity marker. Each
      result in the marker has the index of the activation that got it, so the replay gives it in
-     that same activation. In one activation, the Stream results go first, in `seq` order, and then
-     the local activity resolutions. A task with a Stream marker retains its recorded groups.
+     that same activation. In one activation, the Stream results go first, appends before reads,
+     each in `seq` order, and then the local activity resolutions. A task with a Stream marker
+     retains its recorded activation groups.
     * Queries always go last (and, in fact, always come in their own activation)
     * Evictions also always come in their own activation
 
@@ -258,6 +260,7 @@ class WorkflowActivationJob(google.protobuf.message.Message):
     RESOLVE_NEXUS_OPERATION_START_FIELD_NUMBER: builtins.int
     RESOLVE_NEXUS_OPERATION_FIELD_NUMBER: builtins.int
     RESOLVE_STREAM_APPEND_FIELD_NUMBER: builtins.int
+    RESOLVE_STREAM_READ_FIELD_NUMBER: builtins.int
     REMOVE_FROM_CACHE_FIELD_NUMBER: builtins.int
     @property
     def initialize_workflow(self) -> global___InitializeWorkflow:
@@ -337,6 +340,10 @@ class WorkflowActivationJob(google.protobuf.message.Message):
         """An append to a Stream finished."""
 
     @property
+    def resolve_stream_read(self) -> global___ResolveStreamRead:
+        """A read of a Stream finished."""
+
+    @property
     def remove_from_cache(self) -> global___RemoveFromCache:
         """Remove the workflow identified by the [WorkflowActivation] containing this job from the
         cache after performing the activation. It is guaranteed that this will be the only job
@@ -366,6 +373,7 @@ class WorkflowActivationJob(google.protobuf.message.Message):
         resolve_nexus_operation_start: global___ResolveNexusOperationStart | None = ...,
         resolve_nexus_operation: global___ResolveNexusOperation | None = ...,
         resolve_stream_append: global___ResolveStreamAppend | None = ...,
+        resolve_stream_read: global___ResolveStreamRead | None = ...,
         remove_from_cache: global___RemoveFromCache | None = ...,
     ) -> None: ...
     def HasField(
@@ -401,6 +409,8 @@ class WorkflowActivationJob(google.protobuf.message.Message):
             b"resolve_signal_external_workflow",
             "resolve_stream_append",
             b"resolve_stream_append",
+            "resolve_stream_read",
+            b"resolve_stream_read",
             "signal_workflow",
             b"signal_workflow",
             "update_random_seed",
@@ -442,6 +452,8 @@ class WorkflowActivationJob(google.protobuf.message.Message):
             b"resolve_signal_external_workflow",
             "resolve_stream_append",
             b"resolve_stream_append",
+            "resolve_stream_read",
+            b"resolve_stream_read",
             "signal_workflow",
             b"signal_workflow",
             "update_random_seed",
@@ -470,6 +482,7 @@ class WorkflowActivationJob(google.protobuf.message.Message):
             "resolve_nexus_operation_start",
             "resolve_nexus_operation",
             "resolve_stream_append",
+            "resolve_stream_read",
             "remove_from_cache",
         ]
         | None
@@ -1666,8 +1679,8 @@ global___RemoveFromCache = RemoveFromCache
 
 @typing.final
 class ResolveStreamAppend(google.protobuf.message.Message):
-    """The shared activation index lets replay wake Workflow code in the recorded order. At each
-    index, Core delivers Stream results in seq order, followed by Local Activity results.
+    """Replay uses the shared index to wake Workflow code in order. At each index Core delivers
+    append results by seq, then read results by seq, then Local Activity results.
     """
 
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
@@ -1740,3 +1753,84 @@ class StreamAppended(google.protobuf.message.Message):
     ) -> None: ...
 
 global___StreamAppended = StreamAppended
+
+@typing.final
+class ResolveStreamRead(google.protobuf.message.Message):
+    """The result of a `ReadStream`. Each read gets exactly one, unless Core drops the read (see
+    `ReadStream`). The activation rules of `ResolveStreamAppend` apply to it too, with the
+    `core_stream_read` marker in place of the `core_stream_append` one.
+    """
+
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    SEQ_FIELD_NUMBER: builtins.int
+    PAGE_FIELD_NUMBER: builtins.int
+    FAILED_FIELD_NUMBER: builtins.int
+    seq: builtins.int
+    """The `seq` of the `ReadStream`."""
+    @property
+    def page(self) -> global___StreamPage: ...
+    @property
+    def failed(self) -> temporalio.api.failure.v1.message_pb2.Failure:
+        """The failure of the read. It has the parts of the `failed` of a `ResolveStreamAppend`."""
+
+    def __init__(
+        self,
+        *,
+        seq: builtins.int = ...,
+        page: global___StreamPage | None = ...,
+        failed: temporalio.api.failure.v1.message_pb2.Failure | None = ...,
+    ) -> None: ...
+    def HasField(
+        self,
+        field_name: typing.Literal[
+            "failed", b"failed", "page", b"page", "status", b"status"
+        ],
+    ) -> builtins.bool: ...
+    def ClearField(
+        self,
+        field_name: typing.Literal[
+            "failed", b"failed", "page", b"page", "seq", b"seq", "status", b"status"
+        ],
+    ) -> None: ...
+    def WhichOneof(
+        self, oneof_group: typing.Literal["status", b"status"]
+    ) -> typing.Literal["page", "failed"] | None: ...
+
+global___ResolveStreamRead = ResolveStreamRead
+
+@typing.final
+class StreamPage(google.protobuf.message.Message):
+    DESCRIPTOR: google.protobuf.descriptor.Descriptor
+
+    RECORDS_FIELD_NUMBER: builtins.int
+    WAIT_CUT_FIELD_NUMBER: builtins.int
+    wait_cut: builtins.bool
+    """True if the page has no Record because the read time of the Workflow Task ended the wait
+    before the `wait` of the read. A reader that waits for a Record can read again from
+    the same `after_offset`. It's false for a page that ends a whole wait.
+    """
+    @property
+    def records(
+        self,
+    ) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[
+        temporalio.api.stream.v1.message_pb2.StreamRecord
+    ]:
+        """The Records of the page, in the order of the Stream. It's empty if no Record came while the
+        read waited.
+        """
+
+    def __init__(
+        self,
+        *,
+        records: collections.abc.Iterable[
+            temporalio.api.stream.v1.message_pb2.StreamRecord
+        ]
+        | None = ...,
+        wait_cut: builtins.bool = ...,
+    ) -> None: ...
+    def ClearField(
+        self, field_name: typing.Literal["records", b"records", "wait_cut", b"wait_cut"]
+    ) -> None: ...
+
+global___StreamPage = StreamPage
