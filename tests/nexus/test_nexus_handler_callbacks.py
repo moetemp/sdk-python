@@ -19,6 +19,7 @@ from nexusrpc.handler import service_handler
 import temporalio.api.common.v1
 import temporalio.converter
 import temporalio.nexus.notifications as notifications
+import temporalio.nexus.system as nexus_system
 from temporalio import activity, nexus, workflow
 from temporalio.client import (
     Client,
@@ -33,6 +34,7 @@ from temporalio.nexus._notification import _OnCompleteCallback
 from temporalio.nexus.notifications.models import (
     OnCompleteRequestResultFailure,
     OnCompleteRequestResultSuccess,
+    _OnCompleteRequestTransferTypeConverter,
 )
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import Worker
@@ -467,6 +469,30 @@ async def test_on_complete_callback_to_proto_applies_codec() -> None:
     ]
 
 
+def test_on_complete_request_without_source_context() -> None:
+    """A request with no source context converts both ways without one."""
+    converter = _OnCompleteRequestTransferTypeConverter[EchoOutput, CallbackContext]()
+    request = notifications.OnCompleteRequest[EchoOutput, CallbackContext](
+        result=OnCompleteRequestResultSuccess(EchoOutput(value="hello")),
+    )
+
+    data_converter = temporalio.converter.DataConverter.default
+    with nexus_system._user_converter_context(
+        nexus_system._SystemNexusUserConverters(
+            payload_converter=data_converter.payload_converter,
+            failure_converter=data_converter.failure_converter,
+        )
+    ):
+        proto = converter.to_transfer_type(request)
+        assert not proto.HasField("source_context")
+        assert (
+            converter.from_transfer_type(
+                proto, notifications.OnCompleteRequest[EchoOutput, CallbackContext]
+            )
+            == request
+        )
+
+
 # ---------------------------------------------------------------------------
 # Delivering completion callbacks
 # ---------------------------------------------------------------------------
@@ -516,6 +542,7 @@ class EchoOnCompleteHandler:
         _ctx: nexusrpc.handler.StartOperationContext,
         input: notifications.OnCompleteRequest[EchoOutput, CallbackContext],
     ) -> notifications.OnCompleteResponse:
+        assert input.source_context is not None
         self.requests[input.source_context.label] = input
         return notifications.OnCompleteResponse()
 
@@ -533,6 +560,7 @@ class RawOnCompleteHandler:
         _ctx: nexusrpc.handler.StartOperationContext,
         input: notifications.OnCompleteRequest[RawValue, CallbackContext],
     ) -> notifications.OnCompleteResponse:
+        assert input.source_context is not None
         self.requests[input.source_context.label] = input
         return notifications.OnCompleteResponse()
 
@@ -563,6 +591,7 @@ class ActivityOnCompleteHandler:
         input: notifications.OnCompleteRequest[EchoOutput, CallbackContext],
     ) -> nexus.TemporalOperationResult[notifications.OnCompleteResponse]:
         assert isinstance(input.result, OnCompleteRequestResultSuccess)
+        assert input.source_context is not None
         return await client.start_activity(
             self.record_completion,
             RecordCompletionInput(
@@ -596,6 +625,7 @@ class WorkflowOnCompleteHandler:
         input: notifications.OnCompleteRequest[EchoOutput, CallbackContext],
     ) -> nexus.TemporalOperationResult[notifications.OnCompleteResponse]:
         assert isinstance(input.result, OnCompleteRequestResultSuccess)
+        assert input.source_context is not None
         result = await client.start_workflow(
             RecordCompletionWorkflow.run,
             RecordCompletionInput(
