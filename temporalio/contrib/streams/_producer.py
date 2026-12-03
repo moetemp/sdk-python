@@ -21,9 +21,9 @@ def current_producer() -> Producer:
 
     For an Activity of a Workflow, the Producer has the Activity id and the id of
     its ``ActivityTaskScheduled`` event, so a later Activity that reuses the
-    Activity id is a separate Producer. For a Local Activity, it has the Workflow
-    Task id and Activity id of the original schedule. Retries keep both ids, also
-    when a timer delays the retry.
+    Activity id is a separate Producer. For a Local Activity, it has the command
+    sequence number and the Activity id of the first schedule. Retries keep both,
+    also when a timer delays the retry.
 
     Raises:
         RuntimeError: The caller is outside an Activity or its Local Activity
