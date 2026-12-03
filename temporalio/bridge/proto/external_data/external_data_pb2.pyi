@@ -159,7 +159,7 @@ global___PatchedMarkerData = PatchedMarkerData
 
 @typing.final
 class StreamAppendMarkerData(google.protobuf.message.Message):
-    """The data of a `core_stream_append` marker, as JSON with `bytes` fields in lower-case hex. An
+    """The data of a `core_stream_append` marker, as JSON with `bytes` fields in Base64. An
     empty marker keeps a task with an open append apart from the next task when chunking is on.
     """
 
