@@ -174,7 +174,7 @@ class Info:
     """
 
     _workflow_task: WorkflowTaskAttempt | None = None
-    """Keep the dispatch attempt available to Local Activity Stream Producers."""
+    """Workflow Task that dispatched this Local Activity. Stream Producers use it."""
 
     _scheduled_event_id: int = 0
     """Allow Stream writes when the task token has no scheduling event ID."""
