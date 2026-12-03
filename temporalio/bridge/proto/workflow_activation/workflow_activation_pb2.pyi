@@ -1666,9 +1666,8 @@ global___RemoveFromCache = RemoveFromCache
 
 @typing.final
 class ResolveStreamAppend(google.protobuf.message.Message):
-    """Core delivers the result in the next activation, or in the next task when the Store answers
-    during completion. Stream and Local Activity markers share an activation index. Replay
-    preserves the recorded activation groups for tasks that contain a Stream marker.
+    """The shared activation index lets replay wake Workflow code in the recorded order. At each
+    index, Core delivers Stream results in seq order, followed by Local Activity results.
     """
 
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
