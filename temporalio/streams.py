@@ -174,6 +174,9 @@ class StreamConfig:
     gets it, and raises ``STREAM_ERROR_REASON_TOO_LARGE`` for one that's over. A
     Store call isn't an RPC of the client, so ``rpc_metadata`` doesn't reach it.
 
+    Workers read this configuration at startup. A replacement client must use
+    the same Store names and limits.
+
     .. warning::
         This API is experimental and subject to change.
     """
@@ -188,6 +191,11 @@ class StreamConfig:
 
     Return an instance from :py:attr:`stores`. Several Stores need a selector.
     Without one, the only Store gets these calls.
+
+    Workflow calls can invoke the selector on replay. Return the same Store for
+    the same call. The selector must be safe across threads and must not block
+    or perform I/O. Replayed appends fail if the selected Store differs from
+    History.
     """
 
     max_record_bytes: int = 1536 * 1024
