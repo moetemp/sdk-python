@@ -50,3 +50,10 @@ reach `start_nexus_operation` or the other generic Nexus hooks.
 To retry a call, pass the same input or a `dataclasses.replace` copy of it to the next
 interceptor again. Both keep the request id, so the Store can skip a write that it
 already made when only its answer got lost.
+
+## Workflow calls
+
+- Appends are at-least-once. A Workflow Task retry can write its batch again.
+- Store outages and missing Stores fail the Workflow Task. Workflow code cannot suppress those failures.
+- Create and describe calls use Local Activities and pass through Worker interceptors.
+- Await each call before the Workflow completes. Calls left pending can be dropped.
