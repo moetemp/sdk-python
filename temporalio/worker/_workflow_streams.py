@@ -409,7 +409,7 @@ def _for_core(
 
 
 def _bridge_streams(  # pyright: ignore[reportUnusedFunction]
-    stream_config: Callable[[], StreamConfig | None],
+    stream_config: Callable[[], temporalio.streams.StreamConfig | None],
     read_time: timedelta | None,
 ) -> temporalio.bridge.streams.WorkerStreams:
     """Give Core a caller for each Store. A caller finds its Store at each call, so
