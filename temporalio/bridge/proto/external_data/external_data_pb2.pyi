@@ -159,9 +159,12 @@ global___PatchedMarkerData = PatchedMarkerData
 
 @typing.final
 class StreamAppendMarkerData(google.protobuf.message.Message):
-    """JSON data of a `core_stream_append` marker. Its `bytes` fields are Base64. A marker with no
-    result keeps a task that has an open append apart from the next task in a replay with chunking
-    on.
+    """The JSON data of a `core_stream_append` marker. Core records one marker for each activation
+    that gives Workflow code the result of an append. A replay takes the results from the marker and
+    gives them in the same activation. The `bytes` fields are Base64 in the JSON.
+
+    A marker can have no result. Core records one when a Workflow Task completes while an append is
+    still running. See `pending_origin`.
     """
 
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
@@ -173,11 +176,15 @@ class StreamAppendMarkerData(google.protobuf.message.Message):
         self,
     ) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[
         global___StreamAppendResult
-    ]: ...
+    ]:
+        """The results that Workflow code got in the activation."""
+
     @property
     def pending_origin(self) -> global___StreamAppendOrigin:
-        """Set if the task completed with an open append that it issued. A new Worker resends each of
-        them with this Producer attempt and the same request id.
+        """Set when the Workflow Task completed before Workflow code got the result of an append that
+        started in it. If another Worker takes over the run, it sends that append again with the same
+        Producer attempt and the same request id. The Store can then recognize a write that it
+        already has.
         """
 
     def __init__(
@@ -200,8 +207,8 @@ global___StreamAppendMarkerData = StreamAppendMarkerData
 
 @typing.final
 class StreamAppendOrigin(google.protobuf.message.Message):
-    """The Workflow Task that issued the appends that had no result when it completed. They are the
-    open appends that have no origin from an earlier task.
+    """The Workflow Task attempt in which an append started. Its fields are the task fields of the
+    `WorkflowProducer` that writes the append.
     """
 
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
@@ -244,6 +251,8 @@ global___StreamAppendOrigin = StreamAppendOrigin
 
 @typing.final
 class StreamAppendResult(google.protobuf.message.Message):
+    """The result of one append, as Workflow code got it."""
+
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
     SEQ_FIELD_NUMBER: builtins.int
@@ -253,13 +262,16 @@ class StreamAppendResult(google.protobuf.message.Message):
     APPENDED_FIELD_NUMBER: builtins.int
     FAILURE_FIELD_NUMBER: builtins.int
     seq: builtins.int
+    """The `seq` of the `AppendToStream` command."""
     stream_id: builtins.str
     store: builtins.str
-    """The Store that the append used. A ref with no Store name uses the runtime under the empty name,
-    else the only runtime.
+    """The name of the Store that the append used. For a command with no Store name, it's the name
+    that Core chose (see `AppendToStream`).
     """
     activation_index: builtins.int
-    """The activation, counted within its Workflow Task, that delivered the result."""
+    """The activation that gave Workflow code the result. Activations count from 0 in each Workflow
+    Task.
+    """
     @property
     def appended(self) -> global___StreamAppendOffsets: ...
     @property
@@ -330,18 +342,18 @@ global___StreamAppendOffsets = StreamAppendOffsets
 
 @typing.final
 class StreamFailure(google.protobuf.message.Message):
-    """Why a Stream call failed. Core builds the failure for Workflow code from these two fields."""
+    """Why a Stream call failed. Core builds the failure that Workflow code gets from these two fields."""
 
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
     REASON_FIELD_NUMBER: builtins.int
     MESSAGE_FIELD_NUMBER: builtins.int
     reason: builtins.str
-    """A `temporalio.api.enums.v1.StreamErrorReason` name, such as `STREAM_ERROR_REASON_FENCED`. History
-    stores it, so a reason can never be renamed.
+    """The name of a `temporalio.api.enums.v1.StreamErrorReason` value, such as
+    `STREAM_ERROR_REASON_FENCED`. History keeps the name, so the enum can't rename a value.
     """
     message: builtins.str
-    """The failure message, at most 4096 bytes."""
+    """The failure message. Core cuts it to 4096 bytes."""
     def __init__(
         self,
         *,
@@ -356,11 +368,15 @@ global___StreamFailure = StreamFailure
 
 @typing.final
 class StreamReadMarkerData(google.protobuf.message.Message):
-    """The data of a `core_stream_read` marker. Core records one in each activation in which Workflow
-    code got the page of a read. An empty marker keeps a task with an open read and no open append
-    apart from the next task when chunking is on. The marker keeps the starting offset, Record count
-    and digest of each page so replay can verify the Records it reads from the Store.
-    Its JSON uses Base64 for offsets and the digest, as for append offsets.
+    """The JSON data of a `core_stream_read` marker. Core records one marker for each activation that
+    gives Workflow code the result of a read. The marker doesn't hold the Records of a page. It
+    holds the offset that the page starts after, the number of its Records and a digest of them. A
+    replay reads the Records from the Store again and checks them against the digest. The `bytes`
+    fields are Base64 in the JSON.
+
+    A marker can have no result. Core records one when a Workflow Task completes with no other
+    event while Workflow code waits for a read. Without an event, a replay can't see where that
+    task ended.
     """
 
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
@@ -371,7 +387,9 @@ class StreamReadMarkerData(google.protobuf.message.Message):
         self,
     ) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[
         global___StreamReadResult
-    ]: ...
+    ]:
+        """The results that Workflow code got in the activation."""
+
     def __init__(
         self,
         *,
@@ -383,6 +401,8 @@ global___StreamReadMarkerData = StreamReadMarkerData
 
 @typing.final
 class StreamReadResult(google.protobuf.message.Message):
+    """The result of one read, as Workflow code got it, without the Records."""
+
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
 
     SEQ_FIELD_NUMBER: builtins.int
@@ -393,15 +413,18 @@ class StreamReadResult(google.protobuf.message.Message):
     PAGE_FIELD_NUMBER: builtins.int
     FAILURE_FIELD_NUMBER: builtins.int
     seq: builtins.int
+    """The `seq` of the `ReadStream` command."""
     stream_id: builtins.str
     store: builtins.str
-    """The name of the Store that the read used. For a ref with no Store name, it is the empty name
-    if the Worker has a Stream runtime under it, else the name of its only runtime.
+    """The name of the Store that the read used. For a command with no Store name, it's the name
+    that Core chose (see `AppendToStream`).
     """
     activation_index: builtins.int
-    """The index of the activation, within its Workflow Task, in which Workflow code got the result."""
+    """The activation that gave Workflow code the result. Activations count from 0 in each Workflow
+    Task.
+    """
     after_offset: builtins.bytes
-    """The `after_offset` of the read. A replay reads the Records of the page after it."""
+    """The `after_offset` of the command. A replay reads the Records of the page after it."""
     @property
     def page(self) -> global___StreamReadPage: ...
     @property
@@ -461,13 +484,14 @@ class StreamReadPage(google.protobuf.message.Message):
     RECORD_BYTES_FIELD_NUMBER: builtins.int
     WAIT_CUT_FIELD_NUMBER: builtins.int
     record_count: builtins.int
+    """The number of Records in the page."""
     digest: builtins.bytes
-    """A version byte, which is 1, and the first 16 bytes of SHA-256 over the Records in a
-    Core-owned encoding. Empty for no Records.
+    """A digest of the Records. It's a version byte, which is 1, and the first 16 bytes of a SHA-256
+    hash of the Records in an encoding that Core owns. It's empty for a page with no Record.
     """
     record_bytes: builtins.int
-    """The size of the Records, as the `max_bytes` of a read measures it. A replay asks the Store for
-    this much.
+    """The size of the Records in bytes, counted as the `max_bytes` of a read counts them. A replay
+    asks the Store for that many bytes.
     """
     wait_cut: builtins.bool
     """The `wait_cut` that Workflow code got with the page."""
