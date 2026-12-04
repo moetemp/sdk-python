@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from google.protobuf.message import Message
 
+import temporalio.streams
 from temporalio import activity, workflow
 from temporalio.api.enums.v1 import EventType, StreamErrorReason, TaskQueueType
 from temporalio.api.sdk.v1.external_storage_pb2 import ExternalStorageReference
@@ -23,7 +24,7 @@ from temporalio.api.streamservice.v1 import (
 )
 from temporalio.api.taskqueue.v1 import TaskQueue
 from temporalio.api.workflowservice.v1 import DescribeTaskQueueRequest
-from temporalio.client import Client, StreamConfig, WorkflowFailureError
+from temporalio.client import Client, WorkflowFailureError
 from temporalio.common import RetryPolicy
 from temporalio.contrib.streams import current_producer
 from temporalio.converter import (
@@ -819,7 +820,9 @@ async def test_a_replay_fails_when_the_selector_picks_another_store(
             def select(_: Any) -> FaultStore:
                 return picked
 
-            config = StreamConfig([first, second], store_selector=select)
+            config = temporalio.streams.StreamConfig(
+                [first, second], store_selector=select
+            )
             replay = Replayer(workflows=[_AppendOnceWorkflow], stream_config=config)
             if picked is first:
                 await replay.replay_workflow(ran.history)
@@ -1278,7 +1281,8 @@ async def test_a_replay_reads_its_python_stores(client: Client) -> None:
     assert ran.result == [1, 2, 3]
     # A `Replayer` reads the Records again from the Store, and fails without them.
     replayer = Replayer(
-        workflows=[_ReadOnceWorkflow], stream_config=StreamConfig([store])
+        workflows=[_ReadOnceWorkflow],
+        stream_config=temporalio.streams.StreamConfig([store]),
     )
     reads = len(store.requests)
     await replayer.replay_workflow(ran.history)
@@ -1365,7 +1369,9 @@ async def test_a_workflow_read_asks_the_store_with_its_limits(client: Client) ->
     def field(size: int) -> int:
         return 1 + (size.bit_length() + 6) // 7 + size
 
-    one_more = field(StreamConfig([store]).max_record_bytes + field(1024))
+    one_more = field(
+        temporalio.streams.StreamConfig([store]).max_record_bytes + field(1024)
+    )
     cases: list[tuple[dict[str, int], tuple[int, int]]] = [
         ({"max_records": 1, "max_bytes": 100}, (2, 100 + one_more)),
         ({}, (257, 4 * 1024 * 1024 + one_more)),

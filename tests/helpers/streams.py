@@ -12,45 +12,26 @@ from typing import Any, TypeVar
 
 from google.protobuf.message import Message
 
-from temporalio.api.common.v1 import Payload, Payloads
-from temporalio.api.enums.v1 import StreamErrorReason
-from temporalio.api.failure.v1 import ApplicationFailureInfo, Failure
-from temporalio.api.stream.v1 import StreamErrorDetails
-from temporalio.api.streamservice.v1 import (
-    AppendRecordsRequest,
-    AppendRecordsResponse,
-    CreateStreamRequest,
-    CreateStreamResponse,
-    DescribeStreamRequest,
-    DescribeStreamResponse,
-    ReadRecordsRequest,
-    ReadRecordsResponse,
-)
-from temporalio.client import (
-    Client,
-    StreamConfig,
-    StreamSelectContext,
-    StreamStore,
-    WorkflowFailureError,
-    WorkflowHandle,
-    WorkflowHistory,
-)
-from temporalio.converter import (
-    DataConverter,
-    PayloadCodec,
-    SerializationContext,
-    WithSerializationContext,
-)
-from temporalio.testing import MemoryStreamStore
-from temporalio.worker import Replayer, Worker
+import temporalio.api.common.v1
+import temporalio.api.enums.v1
+import temporalio.api.failure.v1
+import temporalio.api.stream.v1
+import temporalio.api.streamservice.v1
+import temporalio.client
+import temporalio.converter
+import temporalio.streams
+import temporalio.testing
+import temporalio.worker
 from tests.helpers import new_worker
 
 _T = TypeVar("_T")
 
-CodecCall = tuple[str, SerializationContext | None, int]
+CodecCall = tuple[str, temporalio.converter.SerializationContext | None, int]
 
 
-class ContextCodec(PayloadCodec, WithSerializationContext):
+class ContextCodec(
+    temporalio.converter.PayloadCodec, temporalio.converter.WithSerializationContext
+):
     """Wraps each payload with the kind of its serialization context as a key, and
     refuses to unwrap a payload with another key. ``calls`` logs the context and the
     payload count of each call.
@@ -59,35 +40,46 @@ class ContextCodec(PayloadCodec, WithSerializationContext):
     def __init__(
         self,
         calls: list[CodecCall] | None = None,
-        context: SerializationContext | None = None,
+        context: temporalio.converter.SerializationContext | None = None,
     ) -> None:
         self.calls: list[CodecCall] = [] if calls is None else calls
         self._context = context
 
-    def with_context(self, context: SerializationContext) -> "ContextCodec":
+    def with_context(
+        self, context: temporalio.converter.SerializationContext
+    ) -> "ContextCodec":
         return ContextCodec(self.calls, context)
 
-    async def encode(self, payloads: Sequence[Payload]) -> list[Payload]:
+    async def encode(
+        self, payloads: Sequence[temporalio.api.common.v1.Payload]
+    ) -> list[temporalio.api.common.v1.Payload]:
         self.calls.append(("encode", self._context, len(payloads)))
         return [wrapped(payload, self._context) for payload in payloads]
 
-    async def decode(self, payloads: Sequence[Payload]) -> list[Payload]:
+    async def decode(
+        self, payloads: Sequence[temporalio.api.common.v1.Payload]
+    ) -> list[temporalio.api.common.v1.Payload]:
         self.calls.append(("decode", self._context, len(payloads)))
-        decoded: list[Payload] = []
+        decoded: list[temporalio.api.common.v1.Payload] = []
         for payload in payloads:
             if payload.metadata.get("encoding") == b"test/wrapped":
-                key = wrapped(Payload(), self._context).metadata["context"]
+                key = wrapped(
+                    temporalio.api.common.v1.Payload(), self._context
+                ).metadata["context"]
                 assert payload.metadata["context"] == key, (
                     f"{payload} isn't for {key!r}"
                 )
-                payload = Payload.FromString(payload.data)
+                payload = temporalio.api.common.v1.Payload.FromString(payload.data)
             decoded.append(payload)
         return decoded
 
 
-def wrapped(payload: Payload, context: SerializationContext | None = None) -> Payload:
+def wrapped(
+    payload: temporalio.api.common.v1.Payload,
+    context: temporalio.converter.SerializationContext | None = None,
+) -> temporalio.api.common.v1.Payload:
     """Return ``payload`` as a :py:class:`ContextCodec` with ``context`` encodes it."""
-    return Payload(
+    return temporalio.api.common.v1.Payload(
         metadata={
             "encoding": b"test/wrapped",
             "context": type(context).__name__.encode(),
@@ -159,13 +151,13 @@ class Hold:
         return await call()
 
 
-class FaultStore(StreamStore):
+class FaultStore(temporalio.streams.StreamStore):
     """Stream Store around a :py:class:`MemoryStreamStore`, which logs each request
     and runs the next fault of its method, if one is queued.
     """
 
     def __init__(self, name: str = "memory", **options: Any) -> None:
-        self.memory = MemoryStreamStore(name=name, **options)
+        self.memory = temporalio.testing.MemoryStreamStore(name=name, **options)
         self.calls: list[tuple[Any, str | None]] = []
         """Each request, with its request id, which is ``None`` for a read and a
         describe."""
@@ -182,21 +174,29 @@ class FaultStore(StreamStore):
         return self.memory.name()
 
     async def create_stream(
-        self, request: CreateStreamRequest, *, request_id: str
-    ) -> CreateStreamResponse:
+        self,
+        request: temporalio.api.streamservice.v1.CreateStreamRequest,
+        *,
+        request_id: str,
+    ) -> temporalio.api.streamservice.v1.CreateStreamResponse:
         return await self._call("create_stream", request, request_id)
 
     async def append_records(
-        self, request: AppendRecordsRequest, *, request_id: str
-    ) -> AppendRecordsResponse:
+        self,
+        request: temporalio.api.streamservice.v1.AppendRecordsRequest,
+        *,
+        request_id: str,
+    ) -> temporalio.api.streamservice.v1.AppendRecordsResponse:
         return await self._call("append_records", request, request_id)
 
-    async def read_records(self, request: ReadRecordsRequest) -> ReadRecordsResponse:
+    async def read_records(
+        self, request: temporalio.api.streamservice.v1.ReadRecordsRequest
+    ) -> temporalio.api.streamservice.v1.ReadRecordsResponse:
         return await self._call("read_records", request)
 
     async def describe_stream(
-        self, request: DescribeStreamRequest
-    ) -> DescribeStreamResponse:
+        self, request: temporalio.api.streamservice.v1.DescribeStreamRequest
+    ) -> temporalio.api.streamservice.v1.DescribeStreamResponse:
         return await self._call("describe_stream", request)
 
     async def _call(
@@ -214,20 +214,24 @@ class FaultStore(StreamStore):
         return await call()
 
 
-def core_failure(reason: int, message: str = "The Store refused the call") -> Failure:
+def core_failure(
+    reason: int, message: str = "The Store refused the call"
+) -> temporalio.api.failure.v1.Failure:
     """Return the failure of a Stream job as SDK Core builds it, also for a reason
     number that this SDK doesn't know.
     """
-    unavailable = StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE
-    details = StreamErrorDetails(reason=reason)  # type: ignore[arg-type]
-    return Failure(
+    unavailable = (
+        temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE
+    )
+    details = temporalio.api.stream.v1.StreamErrorDetails(reason=reason)  # type: ignore[arg-type]
+    return temporalio.api.failure.v1.Failure(
         message=message,
-        application_failure_info=ApplicationFailureInfo(
+        application_failure_info=temporalio.api.failure.v1.ApplicationFailureInfo(
             type="stream_token",
             non_retryable=reason != unavailable,
-            details=Payloads(
+            details=temporalio.api.common.v1.Payloads(
                 payloads=[
-                    Payload(
+                    temporalio.api.common.v1.Payload(
                         metadata={
                             "encoding": b"binary/protobuf",
                             "messageType": details.DESCRIPTOR.full_name.encode(),
@@ -241,22 +245,25 @@ def core_failure(reason: int, message: str = "The Store refused the call") -> Fa
 
 
 def stream_client(
-    client: Client,
-    *stores: StreamStore,
-    store_selector: Callable[[StreamSelectContext], StreamStore] | None = None,
-    data_converter: DataConverter | None = None,
+    client: temporalio.client.Client,
+    *stores: temporalio.streams.StreamStore,
+    store_selector: Callable[
+        [temporalio.streams.StreamSelectContext], temporalio.streams.StreamStore
+    ]
+    | None = None,
+    data_converter: temporalio.converter.DataConverter | None = None,
     **limits: int,
-) -> Client:
+) -> temporalio.client.Client:
     """Return a client on the connection of ``client`` with the given Stream Stores
     and limits.
     """
     config = client.config()
-    config["stream_config"] = StreamConfig(
+    config["stream_config"] = temporalio.streams.StreamConfig(
         stores, store_selector=store_selector, **limits
     )
     if data_converter:
         config["data_converter"] = data_converter
-    return Client(**config)
+    return temporalio.client.Client(**config)
 
 
 @dataclass
@@ -278,7 +285,13 @@ class RunOptions:
     worker: Mapping[str, Any] = field(default_factory=dict)
     """More options of the Worker."""
 
-    during: Callable[[WorkflowHandle[Any, Any], Worker], Awaitable[None]] | None = None
+    during: (
+        Callable[
+            [temporalio.client.WorkflowHandle[Any, Any], temporalio.worker.Worker],
+            Awaitable[None],
+        ]
+        | None
+    ) = None
     """Called once the Workflow has started, while its Worker runs."""
 
 
@@ -289,10 +302,10 @@ class Run:
     result: Any
     """The result of the Workflow, or the error that it failed with."""
 
-    history: WorkflowHistory
+    history: temporalio.client.WorkflowHistory
 
 
-async def run(client: Client, options: RunOptions) -> Run:
+async def run(client: temporalio.client.Client, options: RunOptions) -> Run:
     """Run a Workflow to its end on a new Worker."""
     async with new_worker(
         client,
@@ -313,11 +326,11 @@ async def run(client: Client, options: RunOptions) -> Run:
         result: Any
         try:
             result = await handle.result()
-        except WorkflowFailureError as err:
+        except temporalio.client.WorkflowFailureError as err:
             result = err
     history = await handle.fetch_history()
     if options.replay:
-        await Replayer(
+        await temporalio.worker.Replayer(
             workflows=[options.workflow],
             data_converter=client.data_converter,
             stream_config=client._config["stream_config"],
