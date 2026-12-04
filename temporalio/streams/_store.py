@@ -191,8 +191,8 @@ class StreamConfig:
     A replay of Workflow code calls the selector again. So return the same Store
     for the same call. Clients and Workflow code both call the selector, Workflow
     code on the Worker's Workflow threads, so make it thread-safe, and don't block
-    or do I/O in it. Replayed appends fail if the selected Store differs from
-    History.
+    or do I/O in it. Replayed appends and reads fail if the selected Store differs
+    from History.
     """
 
     max_record_bytes: int = 1536 * 1024
