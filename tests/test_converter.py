@@ -479,7 +479,8 @@ def test_temporal_transfer_type_payload_converter_with_generic_value(
 
 
 def _decode_typed(monkeypatch: pytest.MonkeyPatch, *types: type) -> None:
-    """Let ``types`` decode by their type arguments and under ``T | None`` in one test."""
+    """Let ``types`` decode by their type arguments and under ``T | None`` in one
+    test."""
     monkeypatch.setattr(
         "temporalio.converter._payload_converter._typed_decode_types",
         _typed_decode_types | set(types),

@@ -201,6 +201,7 @@ __all__ = [
 import temporalio.workflow  # noqa: E402  # pyright: ignore[reportUnusedImport]
 from temporalio.nexus.system.stream_service.models import StreamRef  # noqa: E402
 
-# Workflow code can decode a `StreamRef` only on an SDK with this rule, so the rule can't
-# change a replay. Any import of the generated class runs this module first.
+# Only an SDK with this rule lets Workflow code decode a `StreamRef`, so the rule
+# can't change the replay of an older History. Any import of the generated class
+# runs this module first, so the rule is always in place.
 _typed_decode_types.add(StreamRef)
