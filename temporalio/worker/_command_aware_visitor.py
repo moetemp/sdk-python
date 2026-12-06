@@ -215,7 +215,7 @@ class CommandAwarePayloadVisitor(PayloadVisitor):
             )
 
     # Stream commands and activation jobs. Core builds the failure of a Stream job with no
-    # codec, so nothing visits it.
+    # codec, so a codec must not decode it.
     async def _visit_coresdk_workflow_commands_AppendToStream(
         self, fs: VisitorFunctions, o: AppendToStream
     ) -> None:
@@ -229,8 +229,8 @@ class CommandAwarePayloadVisitor(PayloadVisitor):
     async def _visit_stream_payloads(
         self, fs: VisitorFunctions, seq: int, payloads: Iterable[Payload]
     ) -> None:
-        # A Record can come from any writer, so its body isn't trusted to be a system Nexus
-        # envelope, and a codec gets each body alone as it does in client code.
+        # Any writer can append a Record, so the visitor doesn't treat its body as a
+        # system Nexus envelope. A codec gets each body alone, as in client code.
         with current_command(CommandType.COMMAND_TYPE_UNSPECIFIED, seq):
             for payload in payloads:
                 await fs.visit_payload(payload)
@@ -239,8 +239,8 @@ class CommandAwarePayloadVisitor(PayloadVisitor):
 class StoragePayloadVisitor(CommandAwarePayloadVisitor):
     """Payload visitor for the passes of external storage and of its references.
 
-    These passes skip the payloads of a Stream. A Stream body is a value of its
-    writer, which can look like a reference to the storage of this Worker.
+    These passes skip Stream bodies. A Stream body is its writer's value, and it can
+    look like a reference into this Worker's external storage.
     """
 
     async def _visit_stream_payloads(
