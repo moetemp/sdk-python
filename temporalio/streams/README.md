@@ -91,17 +91,19 @@ body.
 
 ## Workflow reads
 
-A waiting read can delay Signal handling until it returns or the Worker's
-`stream_read_time` expires. At that limit, `read_page` returns an empty page.
-Iterators can continue across Workflow Tasks. Each page adds a result to History,
-so short waits on an idle Stream can make History grow quickly.
+A read that waits keeps its Workflow Task open, so it can delay Signal handling until
+it returns or the Worker's `stream_read_time` runs out. At that limit, `read_page`
+returns an empty page. Iterators go on across Workflow Tasks. Each page adds a result
+to History, so short waits on an idle Stream can make History grow fast.
 
-Live pages default to 256 Records and 4 MiB, with a 16 MiB byte cap. A live read
-fails if a Record exceeds `StreamConfig.max_record_bytes`. Replay preserves
-recorded successes if the limits decrease.
+A live page has at most 256 Records and 4 MiB by default. The reads of one Workflow
+Task get at most 16 MiB in all. A live read fails if a Record is larger than
+`StreamConfig.max_record_bytes`. A replay keeps the pages that the first run got, even
+if the Worker's limits are lower at replay.
 
-Replay reads the original Records from the Store again and checks their contents.
-Retention must cover the Workflow's life and any later replay, query or reset.
-Values in Workflow state do not remove this Store dependency.
+History keeps a digest of each page, not its Records. So a replay reads the same
+Records from the Store again and checks them against the digest. Keep Records for the
+Workflow's life and for any later replay, query or reset. Values in Workflow state
+don't remove this need, because the replay reads the Store all the same.
 
 A body that doesn't match the declared type fails the Workflow Task.

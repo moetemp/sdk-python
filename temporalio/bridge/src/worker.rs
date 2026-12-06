@@ -526,8 +526,8 @@ pub fn new_replay_worker<'a>(
     runtime_ref
         .runtime
         .assert_same_process("create replay worker")?;
-    // A replay Worker gets no `validate` call, and a replay reads its Python Stores on the
-    // loop that created it.
+    // A Worker takes its event loop in `validate`, but a replay Worker gets no `validate` call. A
+    // replay reads its Python Stores on a loop, so it takes the loop that creates it.
     let event_loop_task_locals = Arc::new(OnceLock::from(
         pyo3_async_runtimes::TaskLocals::with_running_loop(py)?.copy_context(py)?,
     ));
