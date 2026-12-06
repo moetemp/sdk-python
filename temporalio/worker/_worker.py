@@ -348,14 +348,16 @@ class Worker:
                 Please report any issues you encounter with this setting or if you
                 feel the default should be changed.
                 WARNING: This setting is experimental.
-            stream_read_time: Maximum time that Stream reads can keep a Workflow
-                Task open, measured from its start or the end of replay. Defaults
-                to half the task timeout and always ends before its heartbeat.
-                Reads alone don't cause task heartbeats. Appends have no such limit.
-                At the limit, waiting reads return empty pages. Iterators continue
-                with a new wait, possibly in another task. Unset iterator waits
-                default to one minute after the first page. Immediate reads can
-                continue without holding the task open until the Store answers.
+            stream_read_time: Longest time that Stream reads can keep a Workflow
+                Task open, from the start of the task or the end of its replay. A
+                read that waits holds the task open and delays Signals, so this caps
+                the wait. Defaults to half the task timeout, and always ends before
+                the task's heartbeat. Reads alone don't make the task heartbeat.
+                Appends have no such limit. At the limit, waiting reads return empty
+                pages, and iterators go on with a new wait, maybe in another task.
+                An iterator with no wait uses a one-minute wait for each page after
+                the first. A read with no wait doesn't hold the task open until the
+                Store answers, and can go on in a later task.
                 WARNING: This setting is experimental.
 
         """
