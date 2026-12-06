@@ -7,12 +7,18 @@ whose answer can change. So Workflow code never calls a Store itself:
   open, gives Workflow code the result in an activation, and records the result in
   a ``core_stream_append`` marker in History. A replay takes the result from the
   marker and doesn't call the Store, so it writes nothing.
+* A read is a command too. Core reads one page from the Store, and its
+  ``core_stream_read`` marker keeps where the page starts, how many Records it has
+  and a digest of them, not the Records. A replay reads the same Records from the
+  Store again and checks them against the digest. If they changed or are gone, the
+  replay can't go the same way, so Core fails the Workflow Task with
+  :py:class:`temporalio.workflow.StreamReplayError`.
 * Core has no command for create and describe, so they run as Local Activities of
   the SDK. History records their results as it does for any Local Activity.
 
-Each append command names its Store: the one that the call's ref names, or else
-the one that the selector picks, or the only Store. So Core fails a replay that ends
-up with another Store. A create or describe passes the Store name to its Local
+Each append and read command names its Store: the one that the call's ref names, or
+else the one that the selector picks, or the only Store. So Core fails a replay that
+ends up with another Store. A create or describe passes the Store name to its Local
 Activity, and a create returns a ref with that name, so later calls on the Stream
 keep that Store.
 """
@@ -68,16 +74,16 @@ class _Read:
 
 
 class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
-    """The Stream calls of one Workflow run. Appends become Core commands, and
-    create and describe become Local Activities, because Core has no commands for
-    them.
+    """The Stream calls of one Workflow run. Appends and reads become Core commands,
+    and create and describe become Local Activities, because Core has no commands
+    for them.
     """
 
     def __init__(self, instance: _WorkflowInstanceImpl) -> None:
         self._instance = instance
         self._appends: dict[int, asyncio.Future[Any]] = {}
         self.task_error: Exception | None = None
-        # Cancelled reads still receive one result from Core.
+        # Core still gives a cancelled read its one result, so keep the read until then.
         self._reads: dict[int, _Read] = {}
 
     def start(
@@ -99,7 +105,8 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
         model = input.input
         result_type: Any = input.output_type
         request = temporalio.nexus.system._support.model_to_proto(model, *converters)
-        # Reject missing type information before a result could fail the task.
+        # Without a body type, the page would fail the task when it comes, so fail the
+        # caller here, before the command.
         if isinstance(request, sdk.ReadRecordsRequest) and typing.get_args(
             result_type
         ) == (object,):
@@ -172,7 +179,8 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
             read.waiter.set_exception(self._error(job.failed))
             return
         page = proto.ReadRecordsResponse(records=job.page.records)
-        # Conversion failures must fail the task before Workflow code resumes.
+        # Convert in the activation, so a body that doesn't fit its type fails the task
+        # before Workflow code goes on.
         read.waiter.set_result(
             temporalio.nexus.system._support.model_from_proto(
                 page,
