@@ -207,8 +207,8 @@ async def test_stream_payloads_take_the_codec_with_no_context_and_no_storage() -
     assert driver._store_calls == 1
     assert calls == [("encode", None, 1)] * 2 + [("encode", context, 1)]
 
-    # A writer with no codec can write a claim of a payload in this Worker's storage, and
-    # a body that has the mark of a system Nexus envelope.
+    # A writer with no codec can write a claim of a payload in this Worker's storage,
+    # and a body that has the mark of a system Nexus envelope.
     claim = Payload()
     claim.CopyFrom(stored)
     claim.metadata[temporalio.converter._extstore._REFERENCE_MARKER_KEY] = b"true"

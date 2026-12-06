@@ -584,7 +584,8 @@ class BinaryProtoPayloadConverter(EncodingPayloadConverter):
             raise RuntimeError("Failed parsing") from err
 
 
-# Restrict new decoding rules to new types to preserve existing Workflow histories.
+# Only the types here decode by their type arguments and under `T | None`. Other
+# types keep their decoding, so the Histories of existing Workflows replay as before.
 _typed_decode_types: set[type] = set()
 
 
@@ -611,9 +612,9 @@ class _TemporalTransferTypePayloadConverter(PayloadConverter, WithSerializationC
     transfer type value, then encoded by the wrapped payload converter. When
     decoding to a type with a registered transfer type converter, the wrapped
     converter first decodes the payload to the transfer type value and this wrapper
-    constructs the requested user-facing type from it. For a type of
-    ``_typed_decode_types``, a hint of the type or ``None`` decodes the same way, and a
-    null payload gives ``None``.
+    constructs the requested user-facing type from it. For a type ``T`` in
+    ``_typed_decode_types``, a hint of ``T | None`` decodes as ``T`` does, and a null
+    payload gives ``None``.
     """
 
     _inner_payload_converter: PayloadConverter
@@ -662,7 +663,8 @@ class _TemporalTransferTypePayloadConverter(PayloadConverter, WithSerializationC
             elif value_hint is type_hint or converter.transfer_type is None:
                 inner_type_hints.append(converter.transfer_type)
             else:
-                # A transfer type can be a value with no `|`, such as a string.
+                # `typing.Optional` also takes a transfer type that has no `|`, such
+                # as a string.
                 inner_type_hints.append(
                     typing.Optional[converter.transfer_type]  # type:ignore[reportDeprecated]
                 )
@@ -1083,7 +1085,8 @@ def value_to_type(
         # Simply instantiate the dataclass. This will fail as expected when
         # missing required fields.
         # TODO(cretz): Want way to convert snake case to camel case?
-        # The alias retains type arguments that its dataclass origin would lose.
+        # Build from the alias, not its dataclass origin, so that the object keeps
+        # its type arguments.
         obj = hint(**field_values)
         # init=False fields cannot be passed to __init__ but are serialized, so
         # restore them afterwards. object.__setattr__ also works on frozen

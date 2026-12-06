@@ -137,8 +137,8 @@ async def test_workflow_code_and_a_client_get_the_same_answers(client: Client) -
     for seed in range(8):
         with failure_note(f"seed {seed}"):
             rng = random.Random(seed)
-            # One run sends one request id with each of its creates, so a second create
-            # of a Stream would be the first one again for a Workflow and not for a client.
+            # One run sends one request id with each of its creates. So a second create
+            # of a Stream is the first one again for a Workflow, and not for a client.
             calls: list[list[Any]] = [
                 ["create", f"s-{seed}-{number}", rng.randrange(3)] for number in (0, 1)
             ]
@@ -157,8 +157,8 @@ async def test_workflow_code_and_a_client_get_the_same_answers(client: Client) -
                     calls.append([operation, stream_id])
             if reads:
                 calls += [["read", f"s-{seed}-0"], ["read", f"s-{seed}-1"]]
-            # The two Stores have one name and the same Stream ids, so a call is the same
-            # request in both.
+            # The two Stores have one name and the same Stream ids, so a call is the
+            # same request in both.
             for_client, for_workflow = FaultStore(), FaultStore()
             from_client = await _answers(stream_client(client, for_client), calls)
             workflow_client = stream_client(client, for_workflow)
@@ -518,7 +518,7 @@ async def test_a_store_error_is_the_same_error_on_every_path(client: Client) -> 
         with failure_note(path):
             assert await answers_on(path, calls, cached=False, replay=True) == refused
 
-    # When its Retention has passed since its last append, a Stream refuses each call
+    # When its retention has passed since its last append, a Stream refuses each call
     # as expired, on each path.
     expiring = stream_client(client, FaultStore(retention=timedelta(seconds=2)))
     stream = await expiring.create_stream(id="expires", body_type=int)
@@ -843,7 +843,8 @@ async def test_an_append_over_a_limit_of_the_config_never_reaches_the_store(
     for seed in range(12):
         with failure_note(f"seed {seed}"):
             rng = random.Random(seed)
-            # One seed in four has limits over the defaults, which only the config bounds.
+            # One seed in four has limits over the defaults, which only the config
+            # bounds.
             larger = seed % 4 == 0
             record = rng.choice([1000, 3000, 1536 * 1024])
             batch = (
@@ -938,7 +939,8 @@ async def test_a_create_in_a_later_run_of_the_chain_is_the_same_create(
 
 
 _handled: dict[int, asyncio.Event] = {}
-"""An event for each Record of the writing Activity, set once the Workflow handled it."""
+"""An event for each Record of the writing Activity, set once the Workflow handled
+it."""
 
 
 @activity.defn
@@ -1186,7 +1188,7 @@ class _TwoReadsWorkflow:
 async def test_a_replay_gives_each_result_in_the_activation_of_the_first_run(
     client: Client,
 ) -> None:
-    # A local import, so that the sandbox of each Workflow here doesn't import that module.
+    # A local import, so the sandbox of each Workflow here doesn't import that module.
     from tests.worker.test_workflow import CustomWorkflowRunner
 
     store, holds = FaultStore(), [Hold(), Hold()]
@@ -1366,8 +1368,8 @@ async def test_a_workflow_read_asks_the_store_with_its_limits(client: Client) ->
     # A read with no limit asks for 256 Records and 4 MiB. SDK Core asks the Store for
     # room for one Record more, since it acts on whether the Stream has more. That
     # Record has at most the Record size of the config and an offset of 1024 bytes,
-    # each in its field. A Store call waits no longer than the read time of the
-    # Worker, which is shorter than the wait of the read.
+    # each in its field. A Store call waits at most the read time of the Worker,
+    # which is shorter than the wait of the read.
     def field(size: int) -> int:
         return 1 + (size.bit_length() + 6) // 7 + size
 
@@ -1518,7 +1520,7 @@ async def test_a_workflow_iterator_with_no_wait_parks_on_an_idle_stream(
             completed = EventType.EVENT_TYPE_WORKFLOW_TASK_COMPLETED
             assert _events(await handle.fetch_history(), completed)
 
-        # The first read gives the empty answer of the Store at once. The later ones
+        # The first read gives the empty answer of the Store immediately. The later ones
         # have the default wait. The read limit cuts a few of them, then one parks,
         # so the idle Stream makes no new task over several read limits.
         await assert_eventually(first_task)
