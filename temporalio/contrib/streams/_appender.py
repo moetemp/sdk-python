@@ -54,7 +54,7 @@ class BufferedAppender(Generic[BodyT]):
         *,
         max_batch_records: int | None = None,
     ) -> None:
-        """Create an appender. It writes nothing before the first append.
+        """Create an appender. It doesn't write anything before the first append.
 
         Args:
             stream: The Stream to append to, from a client or an Activity's client.
