@@ -448,7 +448,7 @@ def _bridge_streams(  # pyright: ignore[reportUnusedFunction]
             (name, _StoreCaller(functools.partial(store, name)))
             for name in sorted(names)
         ],
-        read_time_millis=int(1000 * read_time.total_seconds())
+        read_time_millis=read_time // timedelta(milliseconds=1)
         if read_time is not None
         else None,
     )
