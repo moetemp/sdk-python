@@ -357,7 +357,8 @@ class Worker:
                 pages, and iterators go on with a new wait, maybe in another task.
                 An iterator with no wait uses a one-minute wait for each page after
                 the first. A read with no wait doesn't hold the task open until the
-                Store answers, and can go on in a later task.
+                Store answers, and can go on in a later task. Must be at least 1
+                millisecond.
                 WARNING: This setting is experimental.
 
         """
@@ -449,6 +450,11 @@ class Worker:
             raise ValueError(
                 "At least one activity, Nexus service, or workflow must be specified"
             )
+        stream_read_time = config.get("stream_read_time")
+        if stream_read_time is not None and stream_read_time < timedelta(
+            milliseconds=1
+        ):
+            raise ValueError("stream_read_time must be at least 1 millisecond")
         if config.get("use_worker_versioning") and not config.get("build_id"):
             raise ValueError(
                 "build_id must be specified when use_worker_versioning is True"
