@@ -307,6 +307,7 @@ async def _stream_store_call(  # pyright: ignore[reportUnusedFunction]
         client.data_converter.payload_codec,
         stream_request,
         request_id,
+        temporalio.streams.StreamStoreCallContext(),
     )
     return response.SerializeToString()
 
