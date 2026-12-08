@@ -244,7 +244,10 @@ async def test_a_body_reads_the_same_on_every_path(client: Client) -> None:
     assert ran.result == _digest(expected)
     # The Store has each body as the codec gave it with no context, and the storage of
     # the Worker has none of them.
-    stored = await store.memory.read_records(ReadRecordsRequest(stream_id="bodies"))
+    stored = await store.memory.read_records(
+        ReadRecordsRequest(stream_id="bodies"),
+        context=temporalio.streams.StreamStoreCallContext(),
+    )
     assert [dict(record.body.metadata) for record in stored.records] == [
         {"encoding": b"test/wrapped", "context": b"NoneType"}
     ] * len(expected)
@@ -570,11 +573,17 @@ class _DownReadsStore(FaultStore):
         super().__init__()
         self.up = False
 
-    async def read_records(self, request: ReadRecordsRequest) -> Any:
+    async def read_records(
+        self,
+        request: ReadRecordsRequest,
+        *,
+        context: temporalio.streams.StreamStoreCallContext,
+    ) -> Any:
         if not self.up:
             self.calls.append((request, None))
+            self.contexts.append(context)
             raise ConnectionError("The connection is gone")
-        return await super().read_records(request)
+        return await super().read_records(request, context=context)
 
 
 async def test_a_store_outage_at_a_workflow_read_fails_the_workflow_task(
