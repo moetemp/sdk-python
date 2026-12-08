@@ -1,1 +1,2 @@
-Core skips Local Activities when replay ends in an unfinished Workflow Task. Local Activity heartbeats preserve the Workflow versioning behavior.
+Core: A cancellation request for an already terminated Child Workflow no longer fails the parent Workflow Task.
+Core: Canceling an external Workflow Signal whose delivery has already failed no longer fails the sending Workflow Task.
