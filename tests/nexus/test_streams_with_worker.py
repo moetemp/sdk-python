@@ -1668,7 +1668,7 @@ class _AgentWorkflow:
             created = await temporalio.streams.workflow.create_stream(
                 id="turns", body_type=_Turn
             )
-            self._turns = created.ref
+            self._turns = created.stream_ref
         await workflow.execute_activity(
             _append_turns,
             _TurnsInput(self._turns, ["a", "b"]),
