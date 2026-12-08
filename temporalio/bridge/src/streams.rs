@@ -224,7 +224,9 @@ impl WorkerStreams {
         let mut runtimes =
             StreamRuntimes::new(runtimes).map_err(|err| PyValueError::new_err(err.to_string()))?;
         if let Some(millis) = self.read_time_millis {
-            runtimes.settings.read_time = Some(Duration::from_millis(millis));
+            runtimes = runtimes
+                .with_read_time(Duration::from_millis(millis))
+                .map_err(|err| PyValueError::new_err(err.to_string()))?;
         }
         Ok(runtimes)
     }
