@@ -450,11 +450,6 @@ class Worker:
             raise ValueError(
                 "At least one activity, Nexus service, or workflow must be specified"
             )
-        stream_read_time = config.get("stream_read_time")
-        if stream_read_time is not None and stream_read_time < timedelta(
-            milliseconds=1
-        ):
-            raise ValueError("stream_read_time must be at least 1 millisecond")
         if config.get("use_worker_versioning") and not config.get("build_id"):
             raise ValueError(
                 "build_id must be specified when use_worker_versioning is True"
@@ -488,6 +483,11 @@ class Worker:
                 "max_eager_activity_reservations_per_workflow_task must be positive; "
                 "use disable_eager_activity_execution=True to disable eager activity execution"
             )
+        stream_read_time = config.get("stream_read_time")
+        if stream_read_time is not None and stream_read_time < timedelta(
+            milliseconds=1
+        ):
+            raise ValueError("stream_read_time must be at least 1 millisecond")
 
         # Prepend applicable client interceptors to the given ones
         client_config = config["client"].config(active_config=True)  # type: ignore[reportTypedDictNotRequiredAccess]
