@@ -20,7 +20,7 @@ import temporalio.client._stream_store
 import temporalio.exceptions
 import temporalio.streams
 import temporalio.testing
-from tests.helpers.streams import failure_note, run_with_virtual_clock
+from tests.helpers.streams import FaultStore, failure_note, run_with_virtual_clock
 
 _NOT_FOUND = temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_NOT_FOUND
 _EXPIRED = temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_EXPIRED
@@ -372,7 +372,9 @@ def test_a_stream_expires_after_its_retention_from_its_create_or_last_write() ->
                     describe = temporalio.api.streamservice.v1.DescribeStreamRequest(
                         stream_id=_S
                     )
-                    answer = await _answer(streams.describe_stream(describe, context=_CALL))
+                    answer = await _answer(
+                        streams.describe_stream(describe, context=_CALL)
+                    )
                     expected = temporalio.api.streamservice.v1.DescribeStreamResponse
                 case _:
                     use_existing = temporalio.api.enums.v1.StreamIdConflictPolicy.STREAM_ID_CONFLICT_POLICY_USE_EXISTING
@@ -380,7 +382,9 @@ def test_a_stream_expires_after_its_retention_from_its_create_or_last_write() ->
                         stream_id=_S, id_conflict_policy=use_existing
                     )
                     answer = await _answer(
-                        streams.create_stream(create, request_id=rng.choice("cd"), context=_CALL)
+                        streams.create_stream(
+                            create, request_id=rng.choice("cd"), context=_CALL
+                        )
                     )
                     expected = temporalio.api.streamservice.v1.CreateStreamResponse
             if expired:
@@ -415,7 +419,9 @@ def test_a_read_waits_for_a_write_its_timeout_or_expiry(
             request_id="",
             context=_CALL,
         )
-        first = await streams.append_records(_client_append(), request_id="", context=_CALL)
+        first = await streams.append_records(
+            _client_append(), request_id="", context=_CALL
+        )
         request = temporalio.api.streamservice.v1.ReadRecordsRequest(
             stream_id=_S, after_offset=first.last_offset, wait=Duration(seconds=wait)
         )
@@ -459,3 +465,17 @@ async def test_a_dropped_store_call_never_reaches_the_store() -> None:
             "DescribeStream", request, None, on_task
         )
     assert not asked
+
+
+async def test_a_store_call_of_workflow_code_has_no_rpc_metadata() -> None:
+    store = FaultStore()
+    await store.memory.create_stream(
+        temporalio.api.streamservice.v1.CreateStreamRequest(stream_id=_S),
+        request_id="",
+        context=_CALL,
+    )
+    request = temporalio.api.streamservice.v1.DescribeStreamRequest(stream_id=_S)
+    await temporalio.client._stream_store._StoreCaller(lambda: store).call(
+        "DescribeStream", request.SerializeToString(), None, lambda _task: None
+    )
+    assert store.contexts == [temporalio.streams.StreamStoreCallContext()]
