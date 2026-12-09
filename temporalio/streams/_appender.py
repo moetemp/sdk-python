@@ -7,13 +7,19 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from types import TracebackType
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
 
 from typing_extensions import Self
 
 import temporalio.nexus.system.stream_service.client
 import temporalio.workflow
+
+if TYPE_CHECKING:
+    # The Workflow Stream class is in a private module of the generated code. The
+    # appender only calls its `append`, as on a client Stream.
+    import temporalio.nexus.system.stream_service.workflow._resources.stream
 
 BodyT = TypeVar("BodyT")
 
@@ -48,8 +54,24 @@ class BufferedAppender(Generic[BodyT]):
     Later :py:meth:`append` and :py:meth:`flush` calls raise that batch's error,
     or :exc:`RuntimeError` if the write was cancelled.
 
-    The appender is for client and Activity code. Workflow code passes all its
-    Records to one append call instead.
+    In Workflow code, the appender takes a Workflow Stream. Use it when several
+    coroutines or handlers each append to one Stream in the same activation. Their
+    Records go out as one append, so one command, one Store call and one entry in
+    the Stream marker. Code that has all its Records at hand passes them to one
+    append call instead. The writer takes the next batch when the result of the
+    previous one arrives, and on replay Core delivers that result in the same
+    activation, so the replay of an unchanged History forms the same batches. In
+    the first run, the batches depend on when the Store answers, so a code change
+    that moves an append can change the number of appends.
+
+    In Workflow code, :py:meth:`append` works only inside ``async with``. The
+    command that ends the Workflow drops the appends that haven't finished, with no
+    error, so Records still in the buffer would be lost. A handler that appends
+    opens its own ``async with`` on the shared appender, since the block of the
+    run method may not have started yet, or may have ended. A cancel during the
+    exit of a block still writes the buffered Records, then goes on. Records under
+    ``min_batch_records`` stay in Workflow state until more arrive or the block
+    ends.
 
     .. warning::
         This API is experimental and subject to change.
@@ -57,7 +79,10 @@ class BufferedAppender(Generic[BodyT]):
 
     def __init__(
         self,
-        stream: temporalio.nexus.system.stream_service.client.Stream[BodyT],
+        stream: temporalio.nexus.system.stream_service.client.Stream[BodyT]
+        | temporalio.nexus.system.stream_service.workflow._resources.stream.Stream[
+            BodyT
+        ],
         *,
         min_batch_records: int | None = None,
         max_batch_records: int | None = None,
@@ -65,7 +90,8 @@ class BufferedAppender(Generic[BodyT]):
         """Create an appender. It doesn't write anything before the first append.
 
         Args:
-            stream: The Stream to append to, from a client or an Activity's client.
+            stream: The Stream to append to, from a client or an Activity's client,
+                or a Workflow Stream in Workflow code.
             min_batch_records: Minimum number of Records in one batch. The
                 writer waits until that many Records are buffered, and only a
                 :py:meth:`flush` writes fewer. With ``None`` it writes as soon as
@@ -75,15 +101,9 @@ class BufferedAppender(Generic[BodyT]):
                 limit fails.
 
         Raises:
-            RuntimeError: The caller is in Workflow code.
             ValueError: A limit is below 1, or ``min_batch_records`` is above
                 ``max_batch_records``.
         """
-        if temporalio.workflow.in_workflow():
-            raise RuntimeError(
-                "BufferedAppender is for client and Activity code. In Workflow code, "
-                "pass the Records to one append call."
-            )
         if min_batch_records is not None and min_batch_records < 1:
             raise ValueError("min_batch_records must be 1 or more")
         if max_batch_records is not None and max_batch_records < 1:
@@ -110,6 +130,8 @@ class BufferedAppender(Generic[BodyT]):
         self._error: Exception | None = None
         self._last_offset: bytes | None = None
         self._unwritten = 0
+        self._in_workflow = temporalio.workflow.in_workflow()
+        self._open_blocks = 0
 
     def append(self, *records: BodyT) -> None:
         """Buffer one Record for each value and return immediately.
@@ -117,8 +139,15 @@ class BufferedAppender(Generic[BodyT]):
         Raises:
             temporalio.streams.StreamError: A batch failed, so the appender
                 takes no more Records.
-            RuntimeError: A batch write was cancelled.
+            RuntimeError: A batch write was cancelled, or Workflow code called
+                this outside ``async with``.
         """
+        if self._in_workflow and not self._open_blocks:
+            raise RuntimeError(
+                "In Workflow code, append to a BufferedAppender only inside its "
+                "`async with` block. The end of the Workflow drops unfinished "
+                "appends, so buffered Records would be lost."
+            )
         if self._error:
             raise self._error
         loop = asyncio.get_running_loop()
@@ -163,6 +192,7 @@ class BufferedAppender(Generic[BodyT]):
 
     async def __aenter__(self) -> Self:
         """Use the appender in ``async with``."""
+        self._open_blocks += 1
         return self
 
     async def __aexit__(
@@ -172,8 +202,19 @@ class BufferedAppender(Generic[BodyT]):
         tb: TracebackType | None,
     ) -> None:
         """Write the buffered Records. If the block raised, its error wins."""
+        # Closed before the flush, so that in Workflow code an append during the
+        # flush raises rather than buffering a Record that no flush waits for.
+        self._open_blocks -= 1
         try:
             await self.flush()
+        except asyncio.CancelledError:
+            if not self._in_workflow:
+                raise
+            # A cancelled Workflow would drop the unfinished writes when it ends, so
+            # the buffered Records are written first. The cancel wins over their error.
+            with contextlib.suppress(Exception):
+                await self.flush()
+            raise
         except Exception:
             if exc is None:
                 raise
@@ -186,7 +227,7 @@ class BufferedAppender(Generic[BodyT]):
         )
 
     def _start(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._writer = loop.create_task(self._write())
+        self._writer = loop.create_task(self._write(), name="BufferedAppender writer")
         self._writer.add_done_callback(self._on_writer_done)
 
     async def _write(self) -> None:

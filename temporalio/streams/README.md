@@ -9,8 +9,8 @@ fencing and offsets.
 
 ## `BufferedAppender`
 
-Each append is one Store call. `BufferedAppender` batches the frequent appends of client or
-Activity code.
+Each append is one Store call. `BufferedAppender` batches the frequent appends of client,
+Activity or Workflow code.
 
 ```python
 from temporalio.streams import BufferedAppender
@@ -44,7 +44,43 @@ A failed batch stops later writes, so readers never see a gap. Later `append` an
 `unwritten` counts the Records in the failed batch and the buffer behind it. The
 Store may still have the failed batch, if only its answer got lost.
 
-Workflow code doesn't use the appender. It passes all its values to one `append` call.
+### In Workflow code
+
+The appender also takes a Workflow Stream. Use it when several coroutines or handlers each
+append to one Stream in the same activation. Their Records go out as one append, so one
+command, one Store call and one entry in the Stream marker. Code that has all its Records at
+hand passes them to one `append` call instead.
+
+```python
+from temporalio.streams import BufferedAppender
+from temporalio.streams.workflow import get_stream
+
+async with BufferedAppender(get_stream(stream_ref)) as events:
+    await asyncio.gather(*(run_tool(call, events) for call in tool_calls))
+```
+
+In Workflow code, `append` raises `RuntimeError` outside `async with`. The command that ends
+the Workflow drops the appends that haven't finished, with no error, so Records left in the
+buffer would be lost. The block writes them before it exits. A cancel during that exit still
+writes them, then goes on. A handler that appends opens its own `async with` on
+the shared appender, since the block of the run method may not have started yet, or may have
+ended:
+
+```python
+@workflow.signal
+async def tool_event(self, event: int) -> None:
+    async with self.events:
+        self.events.append(event)
+```
+
+The appender adds no timer. The writer takes the next batch when the result of the previous
+append arrives, and on replay Core delivers that result in the same activation, so the replay
+of an unchanged History forms the same batches. In the first run, the batches depend on when
+the Store answers. So a code change that moves an append can change the number of appends,
+as any change to the commands of a Workflow can.
+
+With `min_batch_records`, Records under the minimum stay in Workflow state until more arrive or
+the block exits, and readers see them only then.
 
 ## Keep a Producer across attempts
 
