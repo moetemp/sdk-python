@@ -58,11 +58,12 @@ timeout under ten seconds keeps a tenth of itself."""
 def _request_ref(request: google.protobuf.message.Message) -> sdk.StreamRef:
     if isinstance(request, sdk.CreateStreamRequest):
         return request.new_stream_ref
-    assert isinstance(
+    if isinstance(
         request,
         (sdk.AppendRecordsRequest, sdk.ReadRecordsRequest, sdk.DescribeStreamRequest),
-    )
-    return request.stream_ref
+    ):
+        return request.stream_ref
+    raise TypeError(f"{type(request).__name__} is not a Stream request")
 
 
 _Message = type[google.protobuf.message.Message]
@@ -103,7 +104,9 @@ def _store_request(
         if request.HasField("wait") and (request.wait.seconds or request.wait.nanos):
             read.wait.CopyFrom(request.wait)
         return read
-    return DescribeStreamRequest(stream_id=stream_id)
+    if isinstance(request, sdk.DescribeStreamRequest):
+        return DescribeStreamRequest(stream_id=stream_id)
+    raise TypeError(f"{type(request).__name__} is not a Stream request")
 
 
 _MAX_STREAM_ID_BYTES = 4096
