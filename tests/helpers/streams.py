@@ -217,10 +217,19 @@ class FaultStore(temporalio.streams.StreamStore):
 def stream_client(
     client: temporalio.client.Client,
     *stores: temporalio.streams.StreamStore,
+    store_selector: Callable[
+        [temporalio.streams.StreamSelectContext], temporalio.streams.StreamStore
+    ]
+    | None = None,
+    **limits: int,
 ) -> temporalio.client.Client:
-    """Return a client on the connection of ``client`` with the given Stream Stores."""
+    """Return a client on the connection of ``client`` with the given Stream Stores
+    and limits.
+    """
     config = client.config()
-    config["stream_config"] = temporalio.streams.StreamConfig(stores)
+    config["stream_config"] = temporalio.streams.StreamConfig(
+        stores, store_selector=store_selector, **limits
+    )
     return temporalio.client.Client(**config)
 
 
