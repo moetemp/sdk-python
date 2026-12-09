@@ -1,15 +1,16 @@
 """Tests of the buffered appender, with no server."""
 
 import asyncio
+import random
 from typing import Any
-from unittest.mock import AsyncMock, Mock, call
+from unittest.mock import patch
 
 import pytest
 
 import temporalio.api.enums.v1
 import temporalio.nexus.system.stream_service
 import temporalio.streams
-from tests.helpers.streams import run_with_virtual_clock
+from tests.helpers.streams import failure_note, run_with_virtual_clock
 
 
 class _FakeStream:
@@ -65,7 +66,7 @@ def test_records_that_arrive_during_a_write_form_the_next_batch() -> None:
     run_with_virtual_clock(script())
 
 
-def test_a_flush_takes_over_the_scheduled_write() -> None:
+def test_a_flush_waits_for_the_write_of_earlier_appends() -> None:
     async def script() -> None:
         stream: Any = _FakeStream(2)
         appender = temporalio.streams.BufferedAppender[int](stream)
@@ -113,42 +114,152 @@ async def test_a_failed_batch_stops_later_writes(cancelled: bool) -> None:
     stream: Any = _FakeStream(0, fails_at=1, cancelled=cancelled)
     appender = temporalio.streams.BufferedAppender[int](stream, max_batch_records=2)
     appender.append(1, 2, 3, 4, 5)
-    with pytest.raises(
-        asyncio.CancelledError if cancelled else temporalio.streams.StreamError
-    ):
+    error = RuntimeError if cancelled else temporalio.streams.StreamError
+    with pytest.raises(error) as first:
         await appender.flush()
+    # Nobody cancelled this task, so the cancelled write doesn't cancel it.
+    current = asyncio.current_task()
+    assert current and not current.cancelling()
     assert stream.written == [1, 2]
     assert appender.unwritten == 3
-    later = RuntimeError if cancelled else temporalio.streams.StreamError
-    with pytest.raises(later) as raised:
+    with pytest.raises(error) as raised:
         appender.append(6)
-    with pytest.raises(later) as again:
+    with pytest.raises(error) as again:
         await appender.flush()
-    assert raised.value is again.value
+    assert first.value is raised.value is again.value
 
 
-async def test_append_defers_immediate_writes_with_an_eager_task_factory() -> None:
-    eager = getattr(asyncio, "eager_task_factory", None)
-    if eager is None:
-        pytest.skip("Eager task factories require Python 3.12")
-    loop = asyncio.get_running_loop()
-    previous = loop.get_task_factory()
-    stream = Mock()
-    stream.append = AsyncMock(
-        return_value=temporalio.nexus.system.stream_service.AppendRecordsResponse(
-            last_offset=b"last"
-        )
-    )
-    try:
-        loop.set_task_factory(eager)
-        appender = temporalio.streams.BufferedAppender[int](stream, max_batch_records=1)
+def test_a_flush_waits_only_for_the_records_appended_before_it() -> None:
+    async def script() -> None:
+        loop = asyncio.get_running_loop()
+        stream: Any = _FakeStream(10)
+        appender = temporalio.streams.BufferedAppender[int](stream)
+        producing = True
+
+        async def produce() -> int:
+            value = 0
+            while producing:
+                appender.append(value)
+                value += 1
+                await asyncio.sleep(4)
+            return value
+
+        producer = asyncio.create_task(produce())
+        await asyncio.sleep(25)
+        started = loop.time()
+        # The other task appends faster than the Store writes, so the buffer never
+        # empties while this flush waits.
+        async with asyncio.timeout(100):
+            await appender.flush()
+        assert loop.time() - started <= 20
+        producing = False
+        appended = await producer
+        await appender.flush()
+        assert stream.written == list(range(appended))
+
+    run_with_virtual_clock(script())
+
+
+def test_a_writer_cancelled_before_it_starts_stops_the_appender() -> None:
+    async def script() -> None:
+        stream: Any = _FakeStream(0)
+        appender = temporalio.streams.BufferedAppender[int](stream)
         appender.append(1)
-        appender.append(2)
-        stream.append.assert_not_awaited()
-        assert await appender.flush() == b"last"
-        assert stream.append.await_args_list == [call(1), call(2)]
-    finally:
-        loop.set_task_factory(previous)
+        # The loop of this script runs no other task.
+        for task in asyncio.all_tasks():
+            if task is not asyncio.current_task():
+                task.cancel()
+        with pytest.raises(RuntimeError):
+            await appender.flush()
+        assert appender.unwritten == 1
+        assert stream.batches == []
+        with pytest.raises(RuntimeError):
+            appender.append(2)
+
+    run_with_virtual_clock(script())
+
+
+def test_an_append_as_the_writer_ends_gets_written() -> None:
+    async def script() -> None:
+        stream: Any = _FakeStream(10)
+        appender = temporalio.streams.BufferedAppender[int](stream)
+        appender.append(0)
+        for _ in range(3):
+            await asyncio.sleep(0)
+        # This wakes in the loop turn where the write ends, after the writer.
+        await asyncio.sleep(10)
+        appender.append(1)
+        async with asyncio.timeout(100):
+            await appender.flush()
+        assert stream.written == [0, 1]
+
+    run_with_virtual_clock(script())
+
+
+def test_async_with_raises_the_error_of_a_failed_batch() -> None:
+    async def block() -> None:
+        stream: Any = _FakeStream(0, fails_at=0)
+        async with temporalio.streams.BufferedAppender[int](stream) as appender:
+            appender.append(1)
+
+    with pytest.raises(temporalio.streams.StreamError):
+        run_with_virtual_clock(block())
+
+
+def test_an_appender_refuses_workflow_code_and_a_batch_limit_below_one() -> None:
+    stream: Any = _FakeStream(0)
+    with pytest.raises(ValueError):
+        temporalio.streams.BufferedAppender[int](stream, max_batch_records=0)
+    with patch("temporalio.workflow.in_workflow", return_value=True):
+        with pytest.raises(RuntimeError):
+            temporalio.streams.BufferedAppender[int](stream)
+
+
+def _use_eager_tasks(eager: bool) -> None:
+    if not eager:
+        return
+    factory = getattr(asyncio, "eager_task_factory", None)
+    if factory is None:
+        pytest.skip("Eager task factories require Python 3.12")
+    asyncio.get_running_loop().set_task_factory(factory)
+
+
+@pytest.mark.parametrize("eager", [False, True])
+def test_the_appends_before_the_caller_yields_share_one_batch(eager: bool) -> None:
+    async def script() -> None:
+        _use_eager_tasks(eager)
+        stream: Any = _FakeStream(1)
+        appender = temporalio.streams.BufferedAppender[int](stream)
+        appender.append(1)
+        appender.append(2, 3)
+        await appender.flush()
+        assert [records for _, _, records in stream.batches] == [(1, 2, 3)]
+
+    run_with_virtual_clock(script())
+
+
+@pytest.mark.parametrize("eager", [False, True])
+def test_writes_never_overlap_and_keep_the_order_of_the_records(eager: bool) -> None:
+    async def script(rng: random.Random) -> None:
+        _use_eager_tasks(eager)
+        stream: Any = _FakeStream(rng.randrange(1, 4))
+        most = rng.choice([None, 1, 3])
+        appender = temporalio.streams.BufferedAppender[int](
+            stream, max_batch_records=most
+        )
+        for value in range(30):
+            appender.append(value)
+            if rng.random() < 0.5:
+                await asyncio.sleep(rng.randrange(4))
+        await appender.flush()
+        assert stream.written == list(range(30))
+        for (_, end, _), (start, _, _) in zip(stream.batches, stream.batches[1:]):
+            assert end <= start
+        assert all(len(records) <= (most or 30) for _, _, records in stream.batches)
+
+    for seed in range(50):
+        with failure_note(f"seed {seed}"):
+            run_with_virtual_clock(script(random.Random(seed)))
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
