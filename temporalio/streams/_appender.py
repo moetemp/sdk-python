@@ -22,13 +22,15 @@ class BufferedAppender(Generic[BodyT]):
     """A buffer that writes the appends to one Stream in batches.
 
     Each Stream append is one Store call. Code that appends often, such as an
-    Activity that streams model tokens, would wait on a call for each token. The
-    appender turns those appends into fewer, larger calls.
+    Activity that streams model tokens, would wait on a call for each token.
 
-    :py:meth:`append` returns immediately and does no I/O. When no write is
-    running, the appender starts one on the next turn of the event loop with
-    everything buffered so far. Records that arrive during a write go into the
-    next batch. Writes run one at a time, so Records keep their order.
+    :py:meth:`append` returns immediately. On the next turn of the event loop, a
+    writer task writes everything buffered so far, and it keeps writing batches
+    until the buffer is empty. Records that arrive during a write go into the next
+    batch. Writes run one at a time, so Records keep their order. So the appender
+    makes fewer, larger calls only when the code appends faster than the Store
+    writes. When the code appends slower than the Store writes, each append gets a
+    call of its own.
 
     Use it in ``async with``, or await :py:meth:`flush` before the appending code
     ends. Otherwise the last write runs later and nobody gets its error. For an
@@ -58,8 +60,7 @@ class BufferedAppender(Generic[BodyT]):
 
         Args:
             stream: The Stream to append to, from a client or an Activity's client.
-            max_batch_records: Maximum number of Records in one batch. The
-                appender writes a buffer that reaches it immediately. With
+            max_batch_records: Maximum number of Records in one batch. With
                 ``None`` it sets no maximum, and a batch over a ``StreamConfig``
                 limit fails.
 
@@ -77,12 +78,13 @@ class BufferedAppender(Generic[BodyT]):
         self._stream = stream
         self._max_batch_records = max_batch_records
         self._buffer: list[BodyT] = []
-        self._scheduled: asyncio.Handle | None = None
-        self._writing: asyncio.Task[None] | None = None
+        self._writer: asyncio.Task[None] | None = None
+        self._in_flight = 0
         self._appended = 0
         # A failed batch settles the Records buffered behind it too, so flush can't
         # wait forever.
         self._settled = 0
+        self._progress: asyncio.Future[None] | None = None
         self._error: Exception | None = None
         self._last_offset: bytes | None = None
         self._unwritten = 0
@@ -97,9 +99,12 @@ class BufferedAppender(Generic[BodyT]):
         """
         if self._error:
             raise self._error
+        loop = asyncio.get_running_loop()
         self._buffer.extend(records)
         self._appended += len(records)
-        self._schedule()
+        if records and not self._writer:
+            self._writer = loop.create_task(self._write())
+            self._writer.add_done_callback(self._on_writer_done)
 
     async def flush(self) -> bytes | None:
         """Write every Record appended before the call.
@@ -110,16 +115,15 @@ class BufferedAppender(Generic[BodyT]):
 
         Raises:
             temporalio.streams.StreamError: A batch failed.
-            RuntimeError: A batch write was cancelled before the call.
+            RuntimeError: A batch write was cancelled.
         """
         target = self._appended
         while self._settled < target:
-            if not self._writing:
-                self._start()
-            assert self._writing
-            # A cancelled write would stop the appender for every caller, so a cancel
-            # of this caller only ends its own wait.
-            await asyncio.shield(self._writing)
+            if not self._progress:
+                self._progress = asyncio.get_running_loop().create_future()
+            # Callers share the future, so a cancel of this caller only ends its own
+            # wait.
+            await asyncio.shield(self._progress)
         if self._error:
             raise self._error
         return self._last_offset
@@ -146,54 +150,56 @@ class BufferedAppender(Generic[BodyT]):
         """Write the buffered Records. If the block raised, its error wins."""
         try:
             await self.flush()
-        except asyncio.CancelledError:
-            if exc is None or self._error is None:
-                raise
         except Exception:
             if exc is None:
                 raise
 
-    def _schedule(self) -> None:
-        if self._writing or not self._buffer:
-            return
-        if self._max_batch_records and len(self._buffer) >= self._max_batch_records:
-            self._start()
-        elif not self._scheduled:
-            # The Records that the caller appends before it yields join this batch.
-            self._scheduled = asyncio.get_running_loop().call_soon(self._start)
-
-    def _start(self) -> None:
-        if self._scheduled:
-            self._scheduled.cancel()
-            self._scheduled = None
-        batch = self._buffer[: self._max_batch_records]
-        del self._buffer[: self._max_batch_records]
-        self._writing = asyncio.get_running_loop().create_task(self._write(batch))
-
-    async def _write(self, batch: list[BodyT]) -> None:
-        try:
-            # With an eager task factory, the Store call would start inside append,
-            # which must return without I/O.
-            await asyncio.sleep(0)
+    async def _write(self) -> None:
+        # The Records that the caller appends before it yields join the first batch,
+        # even when an eager task factory starts this task in `append`.
+        await asyncio.sleep(0)
+        while self._buffer:
+            batch = self._buffer[: self._max_batch_records]
+            del self._buffer[: len(batch)]
+            self._in_flight = len(batch)
             response = await self._stream.append(*batch)
+            self._in_flight = 0
             self._last_offset = response.last_offset
-        except BaseException as err:
-            # Drop the buffer too, because a later batch would leave a gap where
-            # this one failed.
-            self._unwritten = len(batch) + len(self._buffer)
-            self._settled += len(self._buffer)
-            self._buffer.clear()
-            if isinstance(err, Exception):
-                self._error = err
-            else:
-                # Nobody cancelled a later caller, so it gets a `RuntimeError` rather
-                # than a `CancelledError`.
-                self._error = RuntimeError(
-                    "The write of a batch was cancelled, so the appender takes no "
-                    "more Records."
-                )
-                raise
-        finally:
-            self._settled += len(batch)
-            self._writing = None
-            self._schedule()
+            self._settle(len(batch))
+        # Done callbacks run a turn later, so an append before then starts a new
+        # writer.
+        self._writer = None
+
+    def _on_writer_done(self, writer: asyncio.Task[None]) -> None:
+        # A callback, not a `finally`, so that a writer cancelled before its first
+        # step also settles its Records.
+        if self._writer is writer:
+            self._writer = None
+        if writer.cancelled():
+            # Nobody cancelled the callers, so they get a `RuntimeError` rather than
+            # a `CancelledError`.
+            error: BaseException | None = RuntimeError(
+                "The write of a batch was cancelled, so the appender takes no more "
+                "Records."
+            )
+        else:
+            error = writer.exception()
+        if error is None:
+            return
+        self._error = (
+            error
+            if isinstance(error, Exception)
+            else RuntimeError(f"The write of a batch failed with {error!r}")
+        )
+        # Drop the buffer too, because a later batch would leave a gap where this one
+        # failed.
+        self._unwritten = self._in_flight + len(self._buffer)
+        self._settle(self._unwritten)
+        self._in_flight = 0
+        self._buffer.clear()
+
+    def _settle(self, count: int) -> None:
+        self._settled += count
+        if self._progress:
+            self._progress.set_result(None)
+            self._progress = None

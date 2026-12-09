@@ -9,8 +9,8 @@ fencing and offsets.
 
 ## `BufferedAppender`
 
-Each append is one Store call. `BufferedAppender` turns the frequent appends of client or Activity
-code into fewer, larger calls.
+Each append is one Store call. `BufferedAppender` batches the frequent appends of client or
+Activity code.
 
 ```python
 from temporalio.streams import BufferedAppender
@@ -20,10 +20,11 @@ async with BufferedAppender(stream) as tokens:
         tokens.append(token)
 ```
 
-`append` returns immediately. When no write is running, the appender starts one on
-the next turn of the event loop with the buffered Records. Records that arrive
-during a write form the next batch. Writes run one at a time, so Records keep their
-order.
+`append` returns immediately. On the next turn of the event loop, a writer task writes
+the buffered Records, and it keeps writing batches until the buffer is empty. Records
+that arrive during a write form the next batch. Writes run one at a time, so Records
+keep their order. So the appender makes fewer, larger calls only when the code appends
+faster than the Store writes.
 
 `async with` flushes before exit. Without it, call `await tokens.flush()` before
 the Activity ends. Otherwise the last write can run after the Activity ends, even
