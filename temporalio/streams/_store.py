@@ -208,7 +208,9 @@ class StreamStoreSettings:
 
     max_concurrent_requests: int = 100
     """The most requests that a Worker has in flight to the Store at once. A call
-    over the limit waits for a free slot. Must be at least one.
+    over the limit waits for a free slot. A read that waits for a Record keeps its
+    request in flight for its wait, so leave room for those reads. Must be at least
+    one.
     """
 
     def __post_init__(self) -> None:
