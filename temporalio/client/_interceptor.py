@@ -747,14 +747,6 @@ class OutboundInterceptor(_SystemNexusClientOutboundInterceptorBase):
     """OutboundInterceptor for intercepting client calls.
 
     This should be extended by any client outbound interceptors.
-
-    Stream calls go to a Store, not to the server, so they have their own hooks:
-    ``start_create_stream``, ``start_append_records``, ``start_read_records`` and
-    ``start_describe_stream``. Each takes a typed :py:class:`StartNexusOperationInput`
-    and returns a :py:class:`NexusOperationHandle`. Stream calls don't reach the
-    generic Nexus start or result hooks. To retry a call, pass the same input or a
-    dataclass copy of it. Both keep the request id, so the Store can skip a write
-    that it already made when only its answer got lost.
     """
 
     def __init__(self, next: OutboundInterceptor) -> None:
