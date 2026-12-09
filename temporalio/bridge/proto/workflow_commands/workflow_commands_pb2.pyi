@@ -2005,7 +2005,7 @@ class AppendToStream(google.protobuf.message.Message):
     BODIES_FIELD_NUMBER: builtins.int
     seq: builtins.int
     """Lang's incremental sequence number for appends, starting at 1. The Workflow Task fails if a
-    `seq` isn't greater than the previous one: the `seq` is part of the request id, so two
+    `seq` isn't greater than the previous one. The `seq` is part of the request id, so two
     appends with the same `seq` would look like one append sent twice.
     """
     @property
