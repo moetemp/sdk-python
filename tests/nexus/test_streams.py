@@ -155,7 +155,7 @@ class _RecordingOutbound(temporalio.client.OutboundInterceptor):
 
 def _producer_proto(producer: Any) -> temporalio.api.stream.v1.Producer:
     converter = temporalio.converter.DataConverter.default
-    message = temporalio.nexus.system._support.model_to_proto(
+    message = temporalio.client._stream_store._model_to_proto(
         producer, converter.payload_converter, converter.failure_converter
     )
     assert isinstance(message, temporalio.api.stream.v1.Producer)
@@ -1375,13 +1375,24 @@ def test_a_workflow_producer_preserves_the_task_id_and_attempt() -> None:
     task.workflow_task_id = 11
     task.attempt.started_event_id, task.attempt.attempt = 37, 2
     converter = temporalio.converter.DataConverter.default
-    producer = temporalio.nexus.system._support.model_from_proto(
+    producer = temporalio.client._stream_store._model_from_proto(
         proto,
         temporalio.nexus.system.stream_service.Producer,
         converter.payload_converter,
         converter.failure_converter,
     )
     assert _producer_proto(producer) == proto
+
+
+def test_the_model_helpers_refuse_a_type_that_is_not_a_system_nexus_model() -> None:
+    converter = temporalio.converter.DataConverter.default
+    converters = (converter.payload_converter, converter.failure_converter)
+    with pytest.raises(TypeError, match="str is not a system Nexus model"):
+        temporalio.client._stream_store._model_to_proto("s", *converters)
+    with pytest.raises(TypeError, match="str is not a system Nexus model"):
+        temporalio.client._stream_store._model_from_proto(
+            sdk.StreamRef(id="s"), str, *converters
+        )
 
 
 async def test_a_producer_heartbeated_as_a_payload_comes_back_with_its_type() -> None:

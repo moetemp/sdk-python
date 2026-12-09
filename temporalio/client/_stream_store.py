@@ -12,7 +12,7 @@ import asyncio
 import functools
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 import google.protobuf.message
 import nexusrpc
@@ -22,7 +22,7 @@ import temporalio.api.sdk.v1 as sdk
 # Worker modules import this module, so pydoctor can read it before the client package.
 # A `from` import of a sibling here would then lose the package's re-exports.
 import temporalio.client
-import temporalio.nexus.system._support
+import temporalio.nexus.system
 import temporalio.streams
 import temporalio.streams._store
 from temporalio.api.enums.v1 import StreamErrorReason, StreamIdConflictPolicy
@@ -43,10 +43,13 @@ from temporalio.api.streamservice.v1 import (
     ReadRecordsRequest,
     ReadRecordsResponse,
 )
-from temporalio.converter import PayloadCodec
+from temporalio.converter import FailureConverter, PayloadCodec, PayloadConverter
+from temporalio.converter._payload_converter import _get_transfer_type_converter
 from temporalio.nexus.system.stream_service import StreamService
 from temporalio.streams import StreamError
 from temporalio.types import ReturnType
+
+_ModelT = TypeVar("_ModelT")
 
 _definition = nexusrpc.get_service_definition(StreamService)
 assert _definition
@@ -438,6 +441,46 @@ def _shorten_wait(read: ReadRecordsRequest, timeout: timedelta | None) -> None:
         read.wait.FromTimedelta(longest)
 
 
+def _model_to_proto(
+    model: object,
+    payload_converter: PayloadConverter,
+    failure_converter: FailureConverter,
+) -> google.protobuf.message.Message:
+    """Convert a system Nexus model straight to its proto message.
+
+    A Nexus call would wrap the model in a payload first. A Store takes the proto
+    itself, so this skips the payload. The converters still encode the user values
+    inside the model, such as Record bodies.
+    """
+    converter = _get_transfer_type_converter(type(model))
+    if converter is None:
+        raise TypeError(f"{type(model).__name__} is not a system Nexus model")
+    with temporalio.nexus.system._user_converter_context(
+        temporalio.nexus.system._SystemNexusUserConverters(
+            payload_converter, failure_converter
+        )
+    ):
+        return converter.to_transfer_type(model)
+
+
+def _model_from_proto(
+    proto: google.protobuf.message.Message,
+    model_type: type[_ModelT],
+    payload_converter: PayloadConverter,
+    failure_converter: FailureConverter,
+) -> _ModelT:
+    """Convert a proto message back to a ``model_type`` model."""
+    converter = _get_transfer_type_converter(model_type)
+    if converter is None:
+        raise TypeError(f"{model_type.__name__} is not a system Nexus model")
+    with temporalio.nexus.system._user_converter_context(
+        temporalio.nexus.system._SystemNexusUserConverters(
+            payload_converter, failure_converter
+        )
+    ):
+        return converter.from_transfer_type(proto, model_type)
+
+
 async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
     client: temporalio.client.Client,
     input: temporalio.client.StartNexusOperationInput[Any, ReturnType],
@@ -455,7 +498,7 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
     # A Store takes Stream protos, and the limits count the encoded bytes of each
     # Record. The generated converter makes the proto, and it encodes the Record
     # bodies with the client's payload converter, as a Nexus call does.
-    request = temporalio.nexus.system._support.model_to_proto(input.arg, *converters)
+    request = _model_to_proto(input.arg, *converters)
     store = stream_config._store_for(_request_ref(request), client.namespace)
     request_id = None
     if isinstance(request, (sdk.CreateStreamRequest, sdk.AppendRecordsRequest)):
@@ -483,7 +526,5 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
             operation=input.operation,
         )
     )
-    handle._known_outcome = temporalio.nexus.system._support.model_from_proto(
-        response, result_type, *converters
-    )
+    handle._known_outcome = _model_from_proto(response, result_type, *converters)
     return handle
