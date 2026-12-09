@@ -29,6 +29,7 @@ import temporalio.nexus.system.stream_service.client
 import temporalio.service
 import temporalio.streams
 import temporalio.testing
+from temporalio.streams._store import _StreamLimits
 from temporalio.types import ReturnType
 from tests.helpers.streams import (
     ContextCodec,
@@ -689,7 +690,7 @@ def _producer_of(kind: str, **fields: Any) -> temporalio.api.stream.v1.Producer:
 
 async def test_a_bad_request_fails_before_the_store() -> None:
     store = FaultStore()
-    limits = (1536 * 1024, 4 * 1024 * 1024, 2)
+    limits = _StreamLimits(1536 * 1024, 4 * 1024 * 1024, 2)
     invalid, too_large = (
         _INVALID_ARGUMENT,
         temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_TOO_LARGE,
@@ -1068,19 +1069,19 @@ def test_the_append_check_measures_each_record_in_its_stored_size() -> None:
         largest, total, count = max(sizes), sum(sizes), len(sizes)
         with failure_note(f"case {case}"):
             temporalio.client._stream_store._check_request(
-                request, (largest, total, count)
+                request, _StreamLimits(largest, total, count)
             )
             over_record = (
-                (largest - 1, total, count),
+                _StreamLimits(largest - 1, total, count),
                 f"Record {sizes.index(largest)} of the batch has {largest} bytes, "
                 f"more than {largest - 1}",
             )
             over_batch = (
-                (largest, total - 1, count),
+                _StreamLimits(largest, total - 1, count),
                 f"The batch has {total} bytes, more than {total - 1}",
             )
             # The size of each Record comes before the size of the batch.
-            over_both = ((largest - 1, total - 1, count), over_record[1])
+            over_both = (_StreamLimits(largest - 1, total - 1, count), over_record[1])
             for limits, message in (over_record, over_batch, over_both):
                 with pytest.raises(temporalio.streams.StreamError) as raised:
                     temporalio.client._stream_store._check_request(request, limits)

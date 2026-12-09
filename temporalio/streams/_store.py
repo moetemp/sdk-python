@@ -5,6 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import temporalio.api.sdk.v1
 import temporalio.api.streamservice.v1
@@ -256,5 +257,15 @@ class StreamConfig:
             )
         return selected
 
-    def _limits(self) -> tuple[int, int, int]:
-        return self.max_record_bytes, self.max_batch_bytes, self.max_batch_records
+    def _limits(self) -> _StreamLimits:
+        return _StreamLimits(
+            self.max_record_bytes, self.max_batch_bytes, self.max_batch_records
+        )
+
+
+class _StreamLimits(NamedTuple):
+    """The limits of a :py:class:`StreamConfig` that each append must meet."""
+
+    max_record_bytes: int
+    max_batch_bytes: int
+    max_batch_records: int

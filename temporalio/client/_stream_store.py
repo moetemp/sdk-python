@@ -22,6 +22,7 @@ import temporalio.api.sdk.v1 as sdk
 import temporalio.client
 import temporalio.nexus.system._support
 import temporalio.streams
+import temporalio.streams._store
 from temporalio.api.enums.v1 import StreamErrorReason, StreamIdConflictPolicy
 from temporalio.api.stream.v1 import (
     LocalActivityProducer,
@@ -154,13 +155,11 @@ _PRODUCER_IDS: dict[str, tuple[tuple[str, str], ...]] = {
 
 
 def _check_request(
-    request: google.protobuf.message.Message, limits: tuple[int, int, int]
+    request: google.protobuf.message.Message,
+    limits: temporalio.streams._store._StreamLimits,
 ) -> None:
     """Check a Store request the way the Stream runtime in Core's ``temporalio-streams``
     crate does.
-
-    ``limits`` are the ``max_record_bytes``, ``max_batch_bytes`` and
-    ``max_batch_records`` of a Stream config.
 
     Raises:
         temporalio.streams.StreamError: The check refuses the request.
@@ -171,7 +170,7 @@ def _check_request(
         if policy not in StreamIdConflictPolicy.values():
             raise _invalid(f"The conflict policy {policy} is unknown")
     elif isinstance(request, AppendRecordsRequest):
-        _check_append(request, *limits)
+        _check_append(request, limits)
     elif isinstance(request, ReadRecordsRequest):
         _check_read(request)
     else:
@@ -180,10 +179,7 @@ def _check_request(
 
 
 def _check_append(
-    request: AppendRecordsRequest,
-    max_record_bytes: int,
-    max_batch_bytes: int,
-    max_batch_records: int,
+    request: AppendRecordsRequest, limits: temporalio.streams._store._StreamLimits
 ) -> None:
     _check_stream_id(request.stream_id)
     _check_producer(request)
@@ -193,23 +189,26 @@ def _check_append(
     for at, record in enumerate(records):
         if not record.HasField("body"):
             raise _invalid(f"Record {at} of the batch has no body")
-    if len(records) > max_batch_records:
+    if len(records) > limits.max_batch_records:
         raise _too_large(
-            f"The batch has {len(records)} Records, more than {max_batch_records}"
+            f"The batch has {len(records)} Records, more than "
+            f"{limits.max_batch_records}"
         )
     # The limits count a Record in its stored form: a `StreamRecord` with no offset.
     producer_bytes = _field_bytes(request.producer.ByteSize())
     total = 0
     for at, record in enumerate(records):
         size = producer_bytes + _field_bytes(record.body.ByteSize())
-        if size > max_record_bytes:
+        if size > limits.max_record_bytes:
             raise _too_large(
                 f"Record {at} of the batch has {size} bytes, more than "
-                f"{max_record_bytes}"
+                f"{limits.max_record_bytes}"
             )
         total += size
-    if total > max_batch_bytes:
-        raise _too_large(f"The batch has {total} bytes, more than {max_batch_bytes}")
+    if total > limits.max_batch_bytes:
+        raise _too_large(
+            f"The batch has {total} bytes, more than {limits.max_batch_bytes}"
+        )
 
 
 def _check_read(request: ReadRecordsRequest) -> None:
@@ -365,7 +364,7 @@ async def _call_method(
 
 async def _call_store(
     store: temporalio.streams.StreamStore,
-    limits: tuple[int, int, int],
+    limits: temporalio.streams._store._StreamLimits,
     codec: PayloadCodec | None,
     operation: str,
     request: google.protobuf.message.Message,
