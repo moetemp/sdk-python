@@ -32,6 +32,11 @@ class BufferedAppender(Generic[BodyT]):
     writes. When the code appends slower than the Store writes, each append gets a
     call of its own.
 
+    With ``min_batch_records``, the writer starts only once that many Records are
+    buffered, and it stops when fewer remain. Only a :py:meth:`flush` writes a
+    smaller batch, so readers see the Records under the minimum only after more
+    appends or a flush.
+
     Use it in ``async with``, or await :py:meth:`flush` before the appending code
     ends. Otherwise the last write runs later and nobody gets its error. For an
     Activity, that write can even come after a write of the next attempt.
@@ -54,28 +59,43 @@ class BufferedAppender(Generic[BodyT]):
         self,
         stream: temporalio.nexus.system.stream_service.client.Stream[BodyT],
         *,
+        min_batch_records: int | None = None,
         max_batch_records: int | None = None,
     ) -> None:
         """Create an appender. It doesn't write anything before the first append.
 
         Args:
             stream: The Stream to append to, from a client or an Activity's client.
+            min_batch_records: Minimum number of Records in one batch. The
+                writer waits until that many Records are buffered, and only a
+                :py:meth:`flush` writes fewer. With ``None`` it writes as soon as
+                it can.
             max_batch_records: Maximum number of Records in one batch. With
                 ``None`` it sets no maximum, and a batch over a ``StreamConfig``
                 limit fails.
 
         Raises:
             RuntimeError: The caller is in Workflow code.
-            ValueError: ``max_batch_records`` is below 1.
+            ValueError: A limit is below 1, or ``min_batch_records`` is above
+                ``max_batch_records``.
         """
         if temporalio.workflow.in_workflow():
             raise RuntimeError(
                 "BufferedAppender is for client and Activity code. In Workflow code, "
                 "pass the Records to one append call."
             )
+        if min_batch_records is not None and min_batch_records < 1:
+            raise ValueError("min_batch_records must be 1 or more")
         if max_batch_records is not None and max_batch_records < 1:
             raise ValueError("max_batch_records must be 1 or more")
+        if (
+            min_batch_records is not None
+            and max_batch_records is not None
+            and min_batch_records > max_batch_records
+        ):
+            raise ValueError("min_batch_records must not be above max_batch_records")
         self._stream = stream
+        self._min_batch_records = min_batch_records
         self._max_batch_records = max_batch_records
         self._buffer: list[BodyT] = []
         self._writer: asyncio.Task[None] | None = None
@@ -85,6 +105,8 @@ class BufferedAppender(Generic[BodyT]):
         # wait forever.
         self._settled = 0
         self._progress: asyncio.Future[None] | None = None
+        # The Records up to this count go out even in batches under the minimum.
+        self._flush_target = 0
         self._error: Exception | None = None
         self._last_offset: bytes | None = None
         self._unwritten = 0
@@ -102,9 +124,8 @@ class BufferedAppender(Generic[BodyT]):
         loop = asyncio.get_running_loop()
         self._buffer.extend(records)
         self._appended += len(records)
-        if records and not self._writer:
-            self._writer = loop.create_task(self._write())
-            self._writer.add_done_callback(self._on_writer_done)
+        if not self._writer and self._ready():
+            self._start(loop)
 
     async def flush(self) -> bytes | None:
         """Write every Record appended before the call.
@@ -118,6 +139,9 @@ class BufferedAppender(Generic[BodyT]):
             RuntimeError: A batch write was cancelled.
         """
         target = self._appended
+        self._flush_target = max(self._flush_target, target)
+        if not self._writer and self._ready():
+            self._start(asyncio.get_running_loop())
         while self._settled < target:
             if not self._progress:
                 self._progress = asyncio.get_running_loop().create_future()
@@ -154,11 +178,22 @@ class BufferedAppender(Generic[BodyT]):
             if exc is None:
                 raise
 
+    def _ready(self) -> bool:
+        return bool(self._buffer) and (
+            not self._min_batch_records
+            or len(self._buffer) >= self._min_batch_records
+            or self._settled < self._flush_target
+        )
+
+    def _start(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._writer = loop.create_task(self._write())
+        self._writer.add_done_callback(self._on_writer_done)
+
     async def _write(self) -> None:
         # The Records that the caller appends before it yields join the first batch,
         # even when an eager task factory starts this task in `append`.
         await asyncio.sleep(0)
-        while self._buffer:
+        while self._ready():
             batch = self._buffer[: self._max_batch_records]
             del self._buffer[: len(batch)]
             self._in_flight = len(batch)

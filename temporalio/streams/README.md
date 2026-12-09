@@ -34,6 +34,11 @@ The buffer has no size limit. Await `flush()` from time to time if the code appe
 faster than the Store writes. Set the appender's `max_batch_records` to stay within the
 client's batch count limit. The client's byte limits still apply.
 
+Set `min_batch_records` to make the writer wait until that many Records are buffered, so
+slow appends share calls too. Records under the minimum wait for more appends or a flush,
+and readers see them only after that write. So always flush at the end. `async with` does
+that.
+
 A failed batch stops later writes, so readers never see a gap. Later `append` and
 `flush` calls raise that error, or `RuntimeError` if the write was cancelled.
 `unwritten` counts the Records in the failed batch and the buffer behind it. The

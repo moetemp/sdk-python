@@ -206,10 +206,60 @@ def test_async_with_raises_the_error_of_a_failed_batch() -> None:
         run_with_virtual_clock(block())
 
 
-def test_an_appender_refuses_workflow_code_and_a_batch_limit_below_one() -> None:
+def test_records_under_the_minimum_wait_for_more_or_a_flush() -> None:
+    async def script() -> None:
+        stream: Any = _FakeStream(1)
+        appender = temporalio.streams.BufferedAppender[int](stream, min_batch_records=3)
+        appender.append(1, 2)
+        await asyncio.sleep(10)
+        assert stream.batches == []
+        appender.append(3)
+        await asyncio.sleep(10)
+        appender.append(4)
+        await asyncio.sleep(10)
+        assert await appender.flush() == (4).to_bytes(8, "big")
+        assert [records for _, _, records in stream.batches] == [(1, 2, 3), (4,)]
+
+    run_with_virtual_clock(script())
+
+
+def test_a_flush_during_a_write_writes_the_rest_under_the_minimum() -> None:
+    async def script() -> None:
+        stream: Any = _FakeStream(2)
+        appender = temporalio.streams.BufferedAppender[int](stream, min_batch_records=3)
+        appender.append(1, 2, 3)
+        await asyncio.sleep(1)
+        appender.append(4)
+        await asyncio.gather(appender.flush(), appender.flush())
+        assert [records for _, _, records in stream.batches] == [(1, 2, 3), (4,)]
+        appender.append(5)
+        await asyncio.sleep(10)
+        assert len(stream.batches) == 2
+
+    run_with_virtual_clock(script())
+
+
+def test_async_with_writes_the_records_under_the_minimum() -> None:
+    async def script() -> None:
+        stream: Any = _FakeStream(1)
+        async with temporalio.streams.BufferedAppender[int](
+            stream, min_batch_records=5
+        ) as appender:
+            appender.append(1, 2)
+        assert [records for _, _, records in stream.batches] == [(1, 2)]
+
+    run_with_virtual_clock(script())
+
+
+def test_an_appender_refuses_workflow_code_and_bad_batch_limits() -> None:
     stream: Any = _FakeStream(0)
-    with pytest.raises(ValueError):
-        temporalio.streams.BufferedAppender[int](stream, max_batch_records=0)
+    for limits in (
+        {"max_batch_records": 0},
+        {"min_batch_records": 0},
+        {"min_batch_records": 3, "max_batch_records": 2},
+    ):
+        with pytest.raises(ValueError):
+            temporalio.streams.BufferedAppender[int](stream, **limits)
     with patch("temporalio.workflow.in_workflow", return_value=True):
         with pytest.raises(RuntimeError):
             temporalio.streams.BufferedAppender[int](stream)
@@ -244,8 +294,9 @@ def test_writes_never_overlap_and_keep_the_order_of_the_records(eager: bool) -> 
         _use_eager_tasks(eager)
         stream: Any = _FakeStream(rng.randrange(1, 4))
         most = rng.choice([None, 1, 3])
+        least = rng.choice([None, *range(1, (most or 4) + 1)])
         appender = temporalio.streams.BufferedAppender[int](
-            stream, max_batch_records=most
+            stream, min_batch_records=least, max_batch_records=most
         )
         for value in range(30):
             appender.append(value)
@@ -256,6 +307,10 @@ def test_writes_never_overlap_and_keep_the_order_of_the_records(eager: bool) -> 
         for (_, end, _), (start, _, _) in zip(stream.batches, stream.batches[1:]):
             assert end <= start
         assert all(len(records) <= (most or 30) for _, _, records in stream.batches)
+        # Only the flush at the end writes a batch under the minimum.
+        assert all(
+            len(records) >= (least or 1) for _, _, records in stream.batches[:-1]
+        )
 
     for seed in range(50):
         with failure_note(f"seed {seed}"):
