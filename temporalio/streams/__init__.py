@@ -44,6 +44,7 @@ from ._store import (
     StreamSelectContext,
     StreamStore,
     StreamStoreCallContext,
+    StreamStoreSettings,
 )
 
 __all__ = [
@@ -53,6 +54,7 @@ __all__ = [
     "StreamSelectContext",
     "StreamStore",
     "StreamStoreCallContext",
+    "StreamStoreSettings",
     "current_producer",
     # BEGIN GENERATED NEXUS SYSTEM __ALL__
     "Stream",
