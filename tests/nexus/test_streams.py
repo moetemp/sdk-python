@@ -47,6 +47,7 @@ _UNAVAILABLE = (
 _INVALID_ARGUMENT = (
     temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_INVALID_ARGUMENT
 )
+_CORRUPT = temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_STORE_CORRUPT
 
 
 class _Interceptor(temporalio.client.Interceptor):
@@ -637,6 +638,104 @@ async def test_a_client_retry_recovers_a_lost_store_answer() -> None:
     assert [record.body for record in (await stream.read_page()).records] == [1, 2]
 
 
+async def test_each_store_failure_becomes_a_stream_error_with_its_reason() -> None:
+    store = FaultStore()
+    client = temporalio.client.Client(
+        Mock(spec=temporalio.service.ServiceClient),
+        stream_config=temporalio.streams.StreamConfig([store]),
+    )
+    stream = client.get_stream(
+        temporalio.nexus.system.stream_service.StreamRef[int](id="s")
+    )
+    calls: dict[str, tuple[str, str, Callable[[], Awaitable[Any]]]] = {
+        "create_stream": (
+            "CreateStream",
+            "CreateStreamResponse",
+            lambda: client.create_stream(id="s"),
+        ),
+        "append_records": (
+            "AppendRecords",
+            "AppendRecordsResponse",
+            lambda: stream.append(1),
+        ),
+        "read_records": ("ReadRecords", "ReadRecordsResponse", stream.read_page),
+        "describe_stream": (
+            "DescribeStream",
+            "DescribeStreamResponse",
+            stream.describe,
+        ),
+    }
+    not_found = temporalio.streams.StreamError(
+        "no Stream",
+        reason=temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_NOT_FOUND,
+    )
+
+    async def fails(_call: Callable[[], Awaitable[Any]]) -> Any:
+        raise RuntimeError("the Store is down")
+
+    async def raises_stream_error(_call: Callable[[], Awaitable[Any]]) -> Any:
+        raise not_found
+
+    def fails_on_call(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("the Store is down")
+
+    for method, (operation, response, call) in calls.items():
+        with failure_note(method):
+            # A response of the wrong type is a Store bug, which a retry can't fix.
+            store.faults[method].append(answers(sdk.StreamRef(id="s")))
+            with pytest.raises(temporalio.streams.StreamError) as raised:
+                await call()
+            assert raised.value.reason == _CORRUPT
+            assert raised.value.message == (
+                f"The Stream Store 'memory' answered the {operation} call with "
+                f"StreamRef, not with {response}"
+            )
+            store.faults[method].append(fails)
+            with pytest.raises(temporalio.streams.StreamError) as raised:
+                await call()
+            assert raised.value.reason == _UNAVAILABLE
+            assert raised.value.message == (
+                f"The Stream Store 'memory' failed the {operation} call with "
+                "RuntimeError: the Store is down"
+            )
+            assert isinstance(raised.value.__cause__, RuntimeError)
+            store.faults[method].append(raises_stream_error)
+            with pytest.raises(temporalio.streams.StreamError) as raised:
+                await call()
+            assert raised.value is not_found
+            # A Store method that fails before it returns an awaitable gets the
+            # same reason as one that fails when awaited.
+            with patch.object(store, method, fails_on_call):
+                with pytest.raises(temporalio.streams.StreamError) as raised:
+                    await call()
+            assert raised.value.reason == _UNAVAILABLE
+            assert raised.value.message == (
+                f"The Stream Store 'memory' failed the {operation} call with "
+                "RuntimeError: the Store is down"
+            )
+    assert not any(store.faults.values())
+
+
+async def test_the_store_helpers_refuse_a_request_that_they_cannot_send() -> None:
+    for helper in (
+        temporalio.client._stream_store._request_ref,
+        temporalio.client._stream_store._store_request,
+    ):
+        with pytest.raises(TypeError, match="StreamRef is not a Stream request"):
+            helper(sdk.StreamRef(id="s"))
+    store, context = FaultStore(), temporalio.streams.StreamStoreCallContext()
+    call_method = temporalio.client._stream_store._call_method
+    with pytest.raises(TypeError, match="StreamRef is not a Stream Store request"):
+        await call_method(store, sdk.StreamRef(id="s"), None, context)
+    for write in (
+        proto.CreateStreamRequest(stream_id="s"),
+        proto.AppendRecordsRequest(stream_id="s"),
+    ):
+        with pytest.raises(ValueError, match="needs a request id"):
+            await call_method(store, write, None, context)
+    assert not store.calls
+
+
 async def test_an_empty_client_append_does_not_reach_the_store() -> None:
     store = FaultStore()
     client = temporalio.client.Client(
@@ -699,27 +798,27 @@ async def test_a_bad_request_fails_before_the_store() -> None:
     body = temporalio.api.common.v1.Payload(data=b"x")
     client = _producer_of("client")
 
-    def create(**fields: Any) -> tuple[str, Message]:
+    def create(**fields: Any) -> Message:
         fields = {"new_stream_ref": ref, **fields}
-        return "CreateStream", sdk.CreateStreamRequest(**fields)
+        return sdk.CreateStreamRequest(**fields)
 
     def append(
         producer: temporalio.api.stream.v1.Producer | None = client, **fields: Any
-    ) -> tuple[str, Message]:
+    ) -> Message:
         fields = {
             "stream_ref": ref,
             "records": [temporalio.api.stream.v1.AppendRecord(body=body)] * 2,
             **fields,
         }
-        return "AppendRecords", sdk.AppendRecordsRequest(producer=producer, **fields)
+        return sdk.AppendRecordsRequest(producer=producer, **fields)
 
-    def read(**fields: Any) -> tuple[str, Message]:
+    def read(**fields: Any) -> Message:
         fields = {"stream_ref": ref, **fields}
-        return "ReadRecords", sdk.ReadRecordsRequest(**fields)
+        return sdk.ReadRecordsRequest(**fields)
 
-    def describe(**fields: Any) -> tuple[str, Message]:
+    def describe(**fields: Any) -> Message:
         fields = {"stream_ref": ref, **fields}
-        return "DescribeStream", sdk.DescribeStreamRequest(**fields)
+        return sdk.DescribeStreamRequest(**fields)
 
     activity = {"attempt_scheduled_time": {"seconds": 1}, "attempt": 1}
     task = {"started_event_id": 3, "attempt": 1}
@@ -728,11 +827,7 @@ async def test_a_bad_request_fails_before_the_store() -> None:
     long_id = sdk.StreamRef(id="é" * 2049)
     long_id_message = "The Stream id has 4098 bytes, more than 4096"
     cases: list[
-        tuple[
-            tuple[str, Message],
-            temporalio.api.enums.v1.StreamErrorReason.ValueType,
-            str,
-        ]
+        tuple[Message, temporalio.api.enums.v1.StreamErrorReason.ValueType, str]
     ] = [
         (create(new_stream_ref=sdk.StreamRef()), invalid, no_id),
         (create(new_stream_ref=long_id), invalid, long_id_message),
@@ -974,14 +1069,13 @@ async def test_a_bad_request_fails_before_the_store() -> None:
             missing = append(_producer_of(kind, **{name: ""}))
             cases.append((missing, invalid, f"The Producer has no {words[name]}"))
     for codec in (None, ContextCodec()):
-        for (operation, request), reason, message in cases:
+        for request, reason, message in cases:
             with failure_note(f"{message}, with a codec: {codec is not None}"):
                 with pytest.raises(temporalio.streams.StreamError) as raised:
                     await temporalio.client._stream_store._call_store(
                         store,
                         limits,
                         codec,
-                        operation,
                         request,
                         None,
                         temporalio.streams.StreamStoreCallContext(),
@@ -1016,7 +1110,7 @@ async def test_a_bad_request_fails_before_the_store() -> None:
         ),
         describe(stream_ref=longest_id),
     ]
-    for _, request in taken:
+    for request in taken:
         temporalio.client._stream_store._check_request(
             temporalio.client._stream_store._store_request(request), limits
         )
@@ -1345,6 +1439,10 @@ def test_a_client_call_past_its_rpc_timeout_cancels_the_store_call() -> None:
         with pytest.raises(temporalio.streams.StreamError) as timed_out:
             await stream.describe(rpc_timeout=timedelta(seconds=5))
         assert timed_out.value.reason == _UNAVAILABLE
+        assert timed_out.value.message == (
+            "The Stream Store 'memory' didn't answer the DescribeStream call within "
+            "its rpc_timeout"
+        )
         assert loop.time() == 5
         assert hold.cancelled.is_set()
         assert asyncio.all_tasks() == {asyncio.current_task()}

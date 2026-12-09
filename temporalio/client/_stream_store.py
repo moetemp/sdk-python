@@ -9,6 +9,8 @@ request the way the Stream runtime in Core's ``temporalio-streams`` crate does.
 from __future__ import annotations
 
 import asyncio
+import functools
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from typing import Any
 
@@ -69,16 +71,13 @@ def _request_ref(request: google.protobuf.message.Message) -> sdk.StreamRef:
 
 _Message = type[google.protobuf.message.Message]
 
-_STORE_OPERATIONS: dict[str, tuple[str, _Message]] = {
-    "CreateStream": ("create_stream", CreateStreamResponse),
-    "AppendRecords": ("append_records", AppendRecordsResponse),
-    "ReadRecords": ("read_records", ReadRecordsResponse),
-    "DescribeStream": ("describe_stream", DescribeStreamResponse),
+_STORE_CALLS: dict[_Message, tuple[str, _Message]] = {
+    CreateStreamRequest: ("CreateStream", CreateStreamResponse),
+    AppendRecordsRequest: ("AppendRecords", AppendRecordsResponse),
+    ReadRecordsRequest: ("ReadRecords", ReadRecordsResponse),
+    DescribeStreamRequest: ("DescribeStream", DescribeStreamResponse),
 }
-
-
-def _store_operation(name: str) -> tuple[str, _Message]:
-    return _STORE_OPERATIONS[name]
+"""The operation name and the response type of each Store request."""
 
 
 def _store_request(
@@ -327,24 +326,41 @@ def _too_large(message: str) -> StreamError:
 
 async def _call_method(
     store: temporalio.streams.StreamStore,
-    operation: str,
     request: google.protobuf.message.Message,
     request_id: str | None,
     context: temporalio.streams.StreamStoreCallContext,
 ) -> google.protobuf.message.Message:
-    """Call one Store method, and turn what goes wrong into a ``StreamError``.
+    """Call the Store method for ``request``, and turn what goes wrong into a
+    ``StreamError``.
 
     An Activity's retry policy goes by the reason, so an unknown exception becomes
     ``STORE_UNAVAILABLE``, which the policy retries, and a response of the wrong type
     becomes ``STORE_CORRUPT``, which it doesn't.
     """
-    method, response_type = _store_operation(operation)
-    call = getattr(store, method)
-    try:
+    call: Callable[[], Awaitable[google.protobuf.message.Message]]
+    if isinstance(request, CreateStreamRequest):
         if request_id is None:
-            response = await call(request, context=context)
-        else:
-            response = await call(request, request_id=request_id, context=context)
+            raise ValueError("A CreateStreamRequest needs a request id")
+        call = functools.partial(
+            store.create_stream, request, request_id=request_id, context=context
+        )
+    elif isinstance(request, AppendRecordsRequest):
+        if request_id is None:
+            raise ValueError("An AppendRecordsRequest needs a request id")
+        call = functools.partial(
+            store.append_records, request, request_id=request_id, context=context
+        )
+    elif isinstance(request, ReadRecordsRequest):
+        call = functools.partial(store.read_records, request, context=context)
+    elif isinstance(request, DescribeStreamRequest):
+        call = functools.partial(store.describe_stream, request, context=context)
+    else:
+        raise TypeError(f"{type(request).__name__} is not a Stream Store request")
+    operation, response_type = _STORE_CALLS[type(request)]
+    try:
+        # A Store method that fails before its first await gets the same reason as
+        # one that fails later, so the call starts here and not in the branches.
+        response = await call()
     except StreamError:
         raise
     except Exception as err:
@@ -366,7 +382,6 @@ async def _call_store(
     store: temporalio.streams.StreamStore,
     limits: temporalio.streams._store._StreamLimits,
     codec: PayloadCodec | None,
-    operation: str,
     request: google.protobuf.message.Message,
     request_id: str | None,
     context: temporalio.streams.StreamStoreCallContext,
@@ -399,10 +414,9 @@ async def _call_store(
     try:
         # A timeout of zero is no timeout, as for an RPC of the client.
         async with asyncio.timeout(timeout.total_seconds() if timeout else None):
-            response = await _call_method(
-                store, operation, store_request, request_id, context
-            )
+            response = await _call_method(store, store_request, request_id, context)
     except TimeoutError as err:
+        operation, _ = _STORE_CALLS[type(store_request)]
         raise StreamError(
             f"The Stream Store '{store.name()}' didn't answer the {operation} call "
             "within its rpc_timeout",
@@ -443,7 +457,6 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
         store,
         stream_config._limits(),
         data_converter.payload_codec,
-        input.operation,
         request,
         request_id,
         temporalio.streams.StreamStoreCallContext(rpc_metadata=input.rpc_metadata),
