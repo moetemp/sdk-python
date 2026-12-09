@@ -360,7 +360,7 @@ async def _call_method(
     return response
 
 
-async def _call_store(  # pyright: ignore[reportUnusedFunction]
+async def _call_store(
     store: temporalio.streams.StreamStore,
     limits: tuple[int, int, int],
     codec: PayloadCodec | None,

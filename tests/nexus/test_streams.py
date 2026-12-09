@@ -288,6 +288,29 @@ async def test_a_client_without_stream_config_does_not_call_the_server() -> None
     assert not service_client.mock_calls
 
 
+async def test_a_connected_client_and_its_copy_call_the_selected_store() -> None:
+    a, b = FaultStore("a"), FaultStore("b")
+    # A lazy client dials no server, and Stream calls never reach one.
+    config: temporalio.client.ClientConnectConfig = {
+        "target_host": "localhost:7233",
+        "lazy": True,
+        "stream_config": temporalio.streams.StreamConfig(
+            [a, b], store_selector=lambda _: b
+        ),
+    }
+    client = await temporalio.client.Client.connect(**config)
+    # A plugin or test that adds an interceptor makes a new client from this config.
+    copy = temporalio.client.Client(**client.config())
+    for stream_id, each in (("connected", client), ("copy", copy)):
+        stream = await each.create_stream(id=stream_id)
+        assert stream.stream_ref.store == "b"
+    assert b.requests == [
+        proto.CreateStreamRequest(stream_id="connected"),
+        proto.CreateStreamRequest(stream_id="copy"),
+    ]
+    assert not a.calls
+
+
 async def test_a_stream_hook_can_change_the_request_and_response() -> None:
     metadata: dict[str, str | bytes] = {"key": "value", "binary": b"value"}
     timeout = timedelta(seconds=3)
