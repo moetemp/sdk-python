@@ -268,7 +268,7 @@ def stream_client(
         [temporalio.streams.StreamSelectContext], temporalio.streams.StreamStore
     ]
     | None = None,
-    **limits: int,
+    **limits: Any,
 ) -> temporalio.client.Client:
     """Return a client on the connection of ``client`` with the given Stream Stores
     and limits.
