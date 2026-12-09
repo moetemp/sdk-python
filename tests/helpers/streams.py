@@ -139,8 +139,8 @@ class FaultStore(temporalio.streams.StreamStore):
     and runs the next fault of its method, if one is queued.
     """
 
-    def __init__(self, name: str = "memory", **options: Any) -> None:
-        self.memory = temporalio.testing.MemoryStreamStore(name=name, **options)
+    def __init__(self, name: str = "memory") -> None:
+        self.memory = temporalio.testing.MemoryStreamStore(name=name)
         self.calls: list[tuple[Any, str | None]] = []
         """Each request, with its request id, which is ``None`` for a read and a
         describe."""
@@ -217,22 +217,10 @@ class FaultStore(temporalio.streams.StreamStore):
 def stream_client(
     client: temporalio.client.Client,
     *stores: temporalio.streams.StreamStore,
-    store_selector: Callable[
-        [temporalio.streams.StreamSelectContext], temporalio.streams.StreamStore
-    ]
-    | None = None,
-    data_converter: temporalio.converter.DataConverter | None = None,
-    **limits: int,
 ) -> temporalio.client.Client:
-    """Return a client on the connection of ``client`` with the given Stream Stores
-    and limits.
-    """
+    """Return a client on the connection of ``client`` with the given Stream Stores."""
     config = client.config()
-    config["stream_config"] = temporalio.streams.StreamConfig(
-        stores, store_selector=store_selector, **limits
-    )
-    if data_converter:
-        config["data_converter"] = data_converter
+    config["stream_config"] = temporalio.streams.StreamConfig(stores)
     return temporalio.client.Client(**config)
 
 

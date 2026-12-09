@@ -67,19 +67,15 @@ def _request_ref(request: google.protobuf.message.Message) -> sdk.StreamRef:
 
 _Message = type[google.protobuf.message.Message]
 
-_STORE_OPERATIONS: dict[str, tuple[str, _Message, _Message]] = {
-    "CreateStream": ("create_stream", CreateStreamRequest, CreateStreamResponse),
-    "AppendRecords": ("append_records", AppendRecordsRequest, AppendRecordsResponse),
-    "ReadRecords": ("read_records", ReadRecordsRequest, ReadRecordsResponse),
-    "DescribeStream": (
-        "describe_stream",
-        DescribeStreamRequest,
-        DescribeStreamResponse,
-    ),
+_STORE_OPERATIONS: dict[str, tuple[str, _Message]] = {
+    "CreateStream": ("create_stream", CreateStreamResponse),
+    "AppendRecords": ("append_records", AppendRecordsResponse),
+    "ReadRecords": ("read_records", ReadRecordsResponse),
+    "DescribeStream": ("describe_stream", DescribeStreamResponse),
 }
 
 
-def _store_operation(name: str) -> tuple[str, _Message, _Message]:
+def _store_operation(name: str) -> tuple[str, _Message]:
     return _STORE_OPERATIONS[name]
 
 
@@ -340,7 +336,7 @@ async def _call_method(
     ``STORE_UNAVAILABLE``, which the policy retries, and a response of the wrong type
     becomes ``STORE_CORRUPT``, which it doesn't.
     """
-    method, _, response_type = _store_operation(operation)
+    method, response_type = _store_operation(operation)
     call = getattr(store, method)
     try:
         if request_id is None:
