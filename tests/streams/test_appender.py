@@ -251,7 +251,7 @@ def test_async_with_writes_the_records_under_the_minimum() -> None:
     run_with_virtual_clock(script())
 
 
-def test_an_appender_refuses_workflow_code_and_bad_batch_limits() -> None:
+def test_an_appender_refuses_bad_batch_limits() -> None:
     stream: Any = _FakeStream(0)
     for limits in (
         {"max_batch_records": 0},
@@ -260,9 +260,70 @@ def test_an_appender_refuses_workflow_code_and_bad_batch_limits() -> None:
     ):
         with pytest.raises(ValueError):
             temporalio.streams.BufferedAppender[int](stream, **limits)
-    with patch("temporalio.workflow.in_workflow", return_value=True):
-        with pytest.raises(RuntimeError):
-            temporalio.streams.BufferedAppender[int](stream)
+
+
+def test_workflow_code_appends_only_inside_async_with() -> None:
+    async def script() -> None:
+        stream: Any = _FakeStream(1)
+        with patch("temporalio.workflow.in_workflow", return_value=True):
+            appender = temporalio.streams.BufferedAppender[int](stream)
+        with pytest.raises(RuntimeError, match="async with"):
+            appender.append(1)
+        async with appender:
+            async with appender:
+                appender.append(2)
+            appender.append(3)
+        with pytest.raises(RuntimeError, match="async with"):
+            appender.append(4)
+        assert stream.written == [2, 3]
+
+    run_with_virtual_clock(script())
+
+
+def test_workflow_code_cannot_append_during_the_exit_flush() -> None:
+    async def script() -> None:
+        stream: Any = _FakeStream(2)
+        with patch("temporalio.workflow.in_workflow", return_value=True):
+            appender = temporalio.streams.BufferedAppender[int](stream)
+
+        async def append_during_exit() -> None:
+            await asyncio.sleep(1)
+            with pytest.raises(RuntimeError, match="async with"):
+                appender.append(9)
+
+        late = asyncio.create_task(append_during_exit())
+        async with appender:
+            appender.append(1)
+        await late
+        assert stream.written == [1]
+
+    run_with_virtual_clock(script())
+
+
+@pytest.mark.parametrize("in_workflow", [False, True])
+def test_a_cancel_during_the_exit_flush_waits_only_in_workflow_code(
+    in_workflow: bool,
+) -> None:
+    async def script() -> None:
+        loop = asyncio.get_running_loop()
+        stream: Any = _FakeStream(2)
+        with patch("temporalio.workflow.in_workflow", return_value=in_workflow):
+            appender = temporalio.streams.BufferedAppender[int](stream)
+
+        async def block() -> None:
+            async with appender:
+                appender.append(1)
+
+        exiting = asyncio.create_task(block())
+        await asyncio.sleep(1)
+        exiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await exiting
+        assert loop.time() == (2 if in_workflow else 1)
+        await appender.flush()
+        assert stream.written == [1]
+
+    run_with_virtual_clock(script())
 
 
 def _use_eager_tasks(eager: bool) -> None:
