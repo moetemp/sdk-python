@@ -52,10 +52,9 @@ _definition = nexusrpc.get_service_definition(StreamService)
 assert _definition
 _STREAM_SERVICE: nexusrpc.ServiceDefinition = _definition
 
-_READ_ANSWER_TIME = timedelta(seconds=1)
-"""How much of a client read's ``rpc_timeout`` the client keeps for the Store's
-answer, so that a Store that waits the whole ``wait`` still answers in time. A
-timeout under ten seconds keeps a tenth of itself."""
+_READ_ANSWER_MARGIN = timedelta(seconds=1)
+"""The longest time that a Store gets to answer a client read after the read's wait
+ends."""
 
 
 def _request_ref(request: google.protobuf.message.Message) -> sdk.StreamRef:
@@ -400,17 +399,8 @@ async def _call_store(
                 [body] = await codec.encode([appended.body])
                 appended.body.CopyFrom(body)
     _check_request(store_request, limits)
-    if (
-        isinstance(store_request, ReadRecordsRequest)
-        and store_request.HasField("wait")
-        and timeout is not None
-        and timeout > timedelta(0)
-    ):
-        # A wait is only a bound, and a Store that waits all of it must still answer
-        # before the timeout fails the read.
-        longest = timeout - min(_READ_ANSWER_TIME, timeout / 10)
-        if store_request.wait.ToTimedelta() > longest:
-            store_request.wait.FromTimedelta(longest)
+    if isinstance(store_request, ReadRecordsRequest):
+        _shorten_wait(store_request, timeout)
     try:
         # A timeout of zero is no timeout, as for an RPC of the client.
         async with asyncio.timeout(timeout.total_seconds() if timeout else None):
@@ -432,6 +422,20 @@ async def _call_store(
         stream_ref = sdk.StreamRef(id=_request_ref(request).id, store=store.name())
         return sdk.CreateStreamResponse(stream_ref=stream_ref, created=response.created)
     return response
+
+
+def _shorten_wait(read: ReadRecordsRequest, timeout: timedelta | None) -> None:
+    """Shorten the wait of ``read`` so that a Store that waits all of it still answers
+    before ``timeout`` fails the read.
+
+    The Store gets ``_READ_ANSWER_MARGIN`` to answer. A timeout under ten seconds
+    gives it a tenth of the timeout, so that the Store can wait for most of it.
+    """
+    if not read.HasField("wait") or timeout is None or timeout <= timedelta(0):
+        return
+    longest = timeout - min(_READ_ANSWER_MARGIN, timeout / 10)
+    if read.wait.ToTimedelta() > longest:
+        read.wait.FromTimedelta(longest)
 
 
 async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
