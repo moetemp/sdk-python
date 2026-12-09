@@ -14,7 +14,6 @@ from typing import (
     TYPE_CHECKING,
     Any,
     Concatenate,
-    TypeVar,
     cast,
     overload,
 )
@@ -31,11 +30,7 @@ import temporalio.runtime
 import temporalio.service
 import temporalio.streams
 import temporalio.workflow
-from temporalio.nexus.system.stream_service import StreamIdConflictPolicy, StreamRef
-from temporalio.nexus.system.stream_service.client import (
-    Stream,
-    StreamServiceClientExtension,
-)
+from temporalio.nexus.system.stream_service.client import StreamServiceClientExtension
 from temporalio.service import (
     ConnectConfig,
     DnsLoadBalancingConfig,
@@ -121,28 +116,8 @@ if TYPE_CHECKING:
     from ._interceptor import Interceptor
     from ._plugin import Plugin
 
-_BodyT = TypeVar("_BodyT")
 
-
-class _StreamCalls(StreamServiceClientExtension):
-    """Start the Stream calls of a client. This class, not :py:class:`Client`,
-    inherits the generated extension, so the extension's methods stay out of the
-    client's API.
-    """
-
-    def __init__(self, client: Client) -> None:
-        self._client = client
-
-    def create_nexus_client(
-        self,
-        service: type[NexusServiceType] | str,
-        endpoint: str,
-    ) -> NexusClient[NexusServiceType]:
-        """Return the Nexus client of the client."""
-        return self._client.create_nexus_client(service, endpoint)
-
-
-class Client:
+class Client(StreamServiceClientExtension):
     """Client for accessing Temporal.
 
     Most users will use :py:meth:`connect` to create a client. The
@@ -2918,120 +2893,6 @@ class Client:
             A Nexus client for the given service and endpoint.
         """
         return _NexusClient(client=self, service=service, endpoint=endpoint)
-
-    @overload
-    async def create_stream(
-        self,
-        *,
-        id: str,
-        store: str | None = None,
-        id_conflict_policy: StreamIdConflictPolicy | None = None,
-        body_type: type[_BodyT],
-        rpc_metadata: Mapping[str, str | bytes] | None = None,
-        rpc_timeout: timedelta | None = None,
-    ) -> Stream[_BodyT]: ...
-
-    @overload
-    async def create_stream(
-        self,
-        *,
-        id: str,
-        store: str | None = None,
-        id_conflict_policy: StreamIdConflictPolicy | None = None,
-        body_type: None = None,
-        rpc_metadata: Mapping[str, str | bytes] | None = None,
-        rpc_timeout: timedelta | None = None,
-    ) -> Stream[object]: ...
-
-    async def create_stream(
-        self,
-        *,
-        id: str,
-        store: str | None = None,
-        id_conflict_policy: StreamIdConflictPolicy | None = None,
-        body_type: Any = None,
-        rpc_metadata: Mapping[str, str | bytes] | None = None,
-        rpc_timeout: timedelta | None = None,
-    ) -> Stream[Any]:
-        """Create a Stream on a Store of the client's ``stream_config``.
-
-        The ref of the returned Stream names that Store, so later calls on the
-        Stream go to it even if the selector would pick another.
-
-        .. warning::
-           This API is experimental and unstable.
-
-        Args:
-            id: The Stream id. It must not be empty.
-            store: The name of the Store. If empty, the client uses its Store
-                selector or its only Store.
-            id_conflict_policy: What the create does if the Stream already exists.
-                Unspecified means fail.
-            body_type: The type of the Record bodies. ``None`` means any type.
-            rpc_metadata: Passed to the interceptor hooks. A Store call doesn't use
-                it.
-            rpc_timeout: How long the Store has to answer.
-
-        Returns:
-            The handle of the Stream.
-        """
-        return await _StreamCalls(self).create_stream(
-            id=id,
-            store=store,
-            id_conflict_policy=id_conflict_policy,
-            body_type=body_type,
-            rpc_metadata=rpc_metadata,
-            rpc_timeout=rpc_timeout,
-        )
-
-    @overload
-    def get_stream(
-        self,
-        stream_ref: StreamRef[_BodyT],
-        *,
-        created: bool | None = None,
-        body_type: None = None,
-    ) -> Stream[_BodyT]: ...
-
-    @overload
-    def get_stream(
-        self,
-        stream_ref: StreamRef[_BodyT] | StreamRef[object],
-        *,
-        created: bool | None = None,
-        body_type: type[_BodyT],
-    ) -> Stream[_BodyT]: ...
-
-    def get_stream(
-        self,
-        stream_ref: StreamRef[Any],
-        *,
-        created: bool | None = None,
-        body_type: Any = None,
-    ) -> Stream[Any]:
-        """Return a handle for the Stream of ``stream_ref``. It makes no Store call,
-        so it doesn't check that the Stream exists.
-
-        .. warning::
-           This API is experimental and unstable.
-
-        Args:
-            stream_ref: The ref of the Stream. A typed ref, such as
-                ``StreamRef[str]``, gives the type of the Record bodies.
-            created: The ``created`` value of the handle. ``None`` means unknown.
-            body_type: The type of the Record bodies. ``None`` means the type of a
-                typed ref, else ``object``. With a typed ref other than
-                ``StreamRef[object]``, it must be the type of the ref.
-
-        Returns:
-            The handle of the Stream.
-
-        Raises:
-            TypeError: ``body_type`` differs from the type of a typed ref.
-        """
-        return _StreamCalls(self).get_stream(
-            stream_ref, created=created, body_type=body_type
-        )
 
     def list_nexus_operations(
         self,
