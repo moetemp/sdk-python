@@ -452,6 +452,9 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
         data_converter.payload_converter,
         data_converter.failure_converter,
     )
+    # A Store takes Stream protos, and the limits count the encoded bytes of each
+    # Record. The generated converter makes the proto, and it encodes the Record
+    # bodies with the client's payload converter, as a Nexus call does.
     request = temporalio.nexus.system._support.model_to_proto(input.arg, *converters)
     store = stream_config._store_for(_request_ref(request), client.namespace)
     request_id = None
