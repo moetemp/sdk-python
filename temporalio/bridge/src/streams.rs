@@ -216,6 +216,7 @@ pub(crate) struct WorkerStreams {
     settings: Option<SettingsMillis>,
     store_settings: Vec<(String, SettingsMillis)>,
     stores: Vec<(String, Py<PyAny>)>,
+    read_time_millis: Option<u64>,
 }
 
 fn stream_settings((first, max, deadline, requests): SettingsMillis) -> StreamSettings {
@@ -251,6 +252,11 @@ impl WorkerStreams {
         for (store, settings) in self.store_settings {
             runtimes = runtimes
                 .with_store_settings(&store, stream_settings(settings))
+                .map_err(to_py)?;
+        }
+        if let Some(millis) = self.read_time_millis {
+            runtimes = runtimes
+                .with_read_time(Duration::from_millis(millis))
                 .map_err(to_py)?;
         }
         Ok(runtimes)
