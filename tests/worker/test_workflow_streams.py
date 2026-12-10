@@ -26,14 +26,13 @@ from temporalio.api.failure.v1 import (
     Failure,
     TimeoutFailureInfo,
 )
-from temporalio.api.sdk.v1 import (
-    CreateStreamRequest,
-    CreateStreamResponse,
-    DescribeStreamRequest,
-    StreamRef,
-)
+from temporalio.api.sdk.v1 import CreateStreamResponse, StreamRef
 from temporalio.api.sdk.v1.external_storage_pb2 import ExternalStorageReference
-from temporalio.api.streamservice.v1 import DescribeStreamResponse
+from temporalio.api.streamservice.v1 import (
+    CreateStreamRequest,
+    DescribeStreamRequest,
+    DescribeStreamResponse,
+)
 from temporalio.bridge.proto.activity_result import (
     ActivityResolution,
 )
@@ -131,12 +130,13 @@ def _new_instance(
                 workflow_type=defn.name or "",
             ),
             randomness_seed=1,
-            extern_functions={"__temporal_stream_config": lambda: stream_config},
+            extern_functions={},
             disable_eager_activity_execution=False,
             worker_level_failure_exception_types=failure_exception_types,
             patch_activation_callback=None,
             last_completion_result=temporalio.api.common.v1.Payloads(),
             last_failure=None,
+            stream_config=stream_config,
         )
     )
     assert isinstance(instance, _WorkflowInstanceImpl)
@@ -254,7 +254,6 @@ class _Call:
 
 class _Script:
     phases: list[list[_Call]] = []
-    late_cancels = False
     intercepted: list[tuple[str, Any]] = []
     local_activities: list[str] = []
 
@@ -266,11 +265,8 @@ class _ScriptWorkflow:
         streams: dict[str, Any] = {}
         for phase in _Script.phases:
             tasks = [asyncio.ensure_future(self._call(streams, call)) for call in phase]
-            # Each task makes its call in its first step, and the task of the call runs
-            # one step later.
+            # Each task makes its call in its first step.
             await asyncio.sleep(0)
-            if _Script.late_cancels:
-                await asyncio.sleep(0)
             for call, task in zip(phase, tasks):
                 if call.cancel:
                     task.cancel()
@@ -442,9 +438,8 @@ async def test_create_reports_an_existing_stream_as_not_created(
 
 
 @pytest.mark.parametrize("replaying", [False, True])
-@pytest.mark.parametrize("late_cancels", [False, True])
 async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order(
-    replaying: bool, late_cancels: bool
+    replaying: bool,
 ) -> None:
     a, b = MemoryStreamStore(name="a"), MemoryStreamStore(name="b")
     selects: list[temporalio.streams.StreamSelectContext] = []
@@ -469,7 +464,6 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
         ],
     ]
     _Script.phases, _Script.intercepted, _Script.local_activities = phases, [], []
-    _Script.late_cancels = late_cancels
     instance = _new_instance(
         _ScriptWorkflow,
         temporalio.streams.StreamConfig([a, b], store_selector=selector),
@@ -508,14 +502,14 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
                 assert request_id == (
                     "first-run" if call.operation == "create" else None
                 )
-                if call.operation == "create":
-                    assert CreateStreamRequest.FromString(
-                        raw
-                    ).new_stream_ref == StreamRef(id=call.stream)
-                else:
-                    assert DescribeStreamRequest.FromString(
-                        raw
-                    ).stream_ref == StreamRef(id=call.stream, store="a")
+                request_type = (
+                    CreateStreamRequest
+                    if call.operation == "create"
+                    else DescribeStreamRequest
+                )
+                assert request_type.FromString(raw) == request_type(
+                    stream_id=call.stream
+                )
                 if call.cancel:
                     cancelled.append(seq)
             jobs.append(_resolve_call(call, seq))
@@ -558,7 +552,16 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
     ).HasField("successful")
 
 
+@workflow.defn
+class _OneCallWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        [[call]] = _Script.phases
+        await _ScriptWorkflow()._call({}, call)
+
+
 @pytest.mark.parametrize("replaying", [False, True])
+@pytest.mark.parametrize("workflow_errors", [False, True])
 @pytest.mark.parametrize(
     ("operation", "failure"),
     [
@@ -566,10 +569,14 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
         for op in ("create", "describe")
         for failure in ("outage", "timeout", "unserved")
     ]
-    + [(op, "selector") for op in ("create", "append", "describe")],
+    + [
+        (op, failure)
+        for op in ("create", "append", "describe")
+        for failure in ("selector", "selector failure", "no config")
+    ],
 )
-async def test_store_failures_fail_the_task_even_when_workflow_errors_are_enabled(
-    operation: str, failure: str, replaying: bool
+async def test_a_call_that_no_store_served_fails_the_task_or_the_workflow_by_its_failure_types(
+    operation: str, failure: str, workflow_errors: bool, replaying: bool
 ) -> None:
     store = MemoryStreamStore(name="a")
 
@@ -577,6 +584,10 @@ async def test_store_failures_fail_the_task_even_when_workflow_errors_are_enable
         _context: temporalio.streams.StreamSelectContext,
     ) -> temporalio.streams.StreamStore:
         if failure == "selector":
+            raise LookupError("The selector has no Store for this Stream")
+        # A Temporal failure of the selector fails the Workflow, as it does when
+        # Workflow code raises it.
+        if failure == "selector failure":
             raise ApplicationError("The selector has no Store for this Stream")
         return store
 
@@ -588,23 +599,38 @@ async def test_store_failures_fail_the_task_even_when_workflow_errors_are_enable
         timeout=failure == "timeout",
         unserved=failure == "unserved",
     )
-    _Script.phases, _Script.late_cancels = [[call]], False
+    _Script.phases = [[call]]
     instance = _new_instance(
-        _ScriptWorkflow,
-        temporalio.streams.StreamConfig([store], store_selector=selector),
-        failure_exception_types=[Exception],
+        _OneCallWorkflow,
+        None
+        if failure == "no config"
+        else temporalio.streams.StreamConfig([store], store_selector=selector),
+        failure_exception_types=[Exception] if workflow_errors else [],
     )
     completion = await _activate(
         instance,
         WorkflowActivationJob(initialize_workflow=InitializeWorkflow()),
         replaying=replaying,
     )
-    if failure != "selector":
+    if failure in ("outage", "timeout", "unserved"):
         assert len(completion.successful.commands) == 1
         completion = await _activate(
             instance, _resolve_call(call, 1), replaying=replaying
         )
-    assert completion.HasField("failed")
+    if workflow_errors or failure == "selector failure":
+        [command] = completion.successful.commands
+        raised = command.fail_workflow_execution.failure
+    else:
+        raised = completion.failed.failure
+    if failure == "no config":
+        assert raised.message.startswith("Worker or Replayer has no stream_config")
+    elif failure.startswith("selector"):
+        assert raised.message == "The selector has no Store for this Stream"
+    else:
+        name = "CreateStream" if operation == "create" else "DescribeStream"
+        assert raised.message.startswith(
+            f"The Stream Store 'a' didn't serve the {name} call: "
+        )
     assert (
         await _activate(
             instance, WorkflowActivationJob(remove_from_cache=RemoveFromCache())

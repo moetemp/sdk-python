@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import dataclasses
+import functools
 import pickle
 import random
 from collections.abc import Awaitable, Callable
@@ -45,6 +46,7 @@ from tests.helpers.streams import (
     failure_note,
     loses_answer,
     run_with_virtual_clock,
+    wrapped,
 )
 
 _UNAVAILABLE = (
@@ -722,38 +724,84 @@ async def test_each_store_failure_becomes_a_stream_error_with_its_reason() -> No
     assert not any(store.faults.values())
 
 
-async def test_the_store_helpers_refuse_a_request_that_they_cannot_send() -> None:
-    for helper in (
-        temporalio.client._stream_store._request_ref,
-        temporalio.client._stream_store._store_request,
-    ):
-        with pytest.raises(TypeError, match="StreamRef is not a Stream request"):
-            helper(sdk.StreamRef(id="s"))
-    store, context = FaultStore(), temporalio.streams.StreamStoreCallContext()
-    call_method = temporalio.client._stream_store._call_method
-    with pytest.raises(TypeError, match="StreamRef is not a Stream Store request"):
-        await call_method(store, sdk.StreamRef(id="s"), None, context)
-    for write in (
-        proto.CreateStreamRequest(stream_id="s"),
-        proto.AppendRecordsRequest(stream_id="s"),
-    ):
-        with pytest.raises(ValueError, match="needs a request id"):
-            await call_method(store, write, None, context)
-    assert not store.calls
-
-
-async def test_an_empty_client_append_does_not_reach_the_store() -> None:
+async def test_a_stream_operation_refuses_an_argument_that_is_not_a_stream_request() -> (
+    None
+):
     store = FaultStore()
     client = temporalio.client.Client(
         Mock(spec=temporalio.service.ServiceClient),
         stream_config=temporalio.streams.StreamConfig([store]),
     )
-    with pytest.raises(temporalio.streams.StreamError) as raised:
-        await client.get_stream(
-            temporalio.nexus.system.stream_service.StreamRef[int](id="s")
-        ).append()
-    assert raised.value.reason == _INVALID_ARGUMENT
+    nexus_client = client.create_nexus_client(
+        service=temporalio.nexus.system.stream_service.StreamService,
+        endpoint=temporalio.nexus.system.TEMPORAL_SYSTEM_ENDPOINT,
+    )
+    with pytest.raises(TypeError, match="str is not a Stream request"):
+        await nexus_client.start_operation(operation="DescribeStream", arg="s", id="i")
     assert not store.calls
+
+
+async def test_a_bad_client_request_does_not_reach_the_store() -> None:
+    store = FaultStore()
+    client = temporalio.client.Client(
+        Mock(spec=temporalio.service.ServiceClient),
+        stream_config=temporalio.streams.StreamConfig([store]),
+    )
+    ref = temporalio.nexus.system.stream_service.StreamRef[int]
+    no_id = client.get_stream(ref(id=""))
+    calls: list[Callable[[], Awaitable[Any]]] = [
+        lambda: client.create_stream(id=""),
+        lambda: no_id.append(1),
+        no_id.read_page,
+        no_id.describe,
+        client.get_stream(ref(id="s")).append,
+    ]
+    for call in calls:
+        with pytest.raises(temporalio.streams.StreamError) as raised:
+            await call()
+        assert raised.value.reason == _INVALID_ARGUMENT
+    assert not store.calls
+
+
+async def test_the_client_codec_gets_each_record_body_alone_before_the_limits() -> None:
+    store, codec = FaultStore(), ContextCodec()
+    converter = dataclasses.replace(
+        temporalio.converter.DataConverter.default, payload_codec=codec
+    )
+    client = temporalio.client.Client(
+        Mock(spec=temporalio.service.ServiceClient),
+        data_converter=converter,
+        stream_config=temporalio.streams.StreamConfig([store]),
+    )
+    stream = await client.create_stream(id="s", body_type=int)
+    await stream.append(1, 2)
+    _, append = store.requests
+    to_payload = converter.payload_converter.to_payload
+    assert [record.body for record in append.records] == [
+        wrapped(to_payload(1)),
+        wrapped(to_payload(2)),
+    ]
+    assert [record.body for record in (await stream.read_page()).records] == [1, 2]
+    assert codec.calls == [("encode", None, 1)] * 2 + [("decode", None, 1)] * 2
+
+    # The limits count each Record as the Store gets it, which is after the codec.
+    def stored(body: temporalio.api.common.v1.Payload) -> int:
+        return stream_api.StreamRecord(producer=append.producer, body=body).ByteSize()
+
+    encoded = stored(append.records[0].body)
+    assert stored(to_payload(1)) < encoded
+    tight = temporalio.client.Client(
+        Mock(spec=temporalio.service.ServiceClient),
+        data_converter=converter,
+        stream_config=temporalio.streams.StreamConfig(
+            [store], max_record_bytes=encoded - 1
+        ),
+    )
+    with pytest.raises(temporalio.streams.StreamError) as raised:
+        await tight.get_stream(stream.stream_ref).append(1)
+    assert raised.value.message == (
+        f"Record 0 of the batch has {encoded} bytes, more than {encoded - 1}"
+    )
 
 
 _PRODUCER_KINDS: dict[str, dict[str, Any]] = {
@@ -793,52 +841,58 @@ def _producer_of(kind: str, **fields: Any) -> temporalio.api.stream.v1.Producer:
     return temporalio.api.stream.v1.Producer(**arguments)
 
 
-async def test_a_bad_request_fails_before_the_store() -> None:
-    store = FaultStore()
+def test_the_checks_refuse_a_bad_store_request() -> None:
     limits = _StreamLimits(1536 * 1024, 4 * 1024 * 1024, 2)
     invalid, too_large = (
         _INVALID_ARGUMENT,
         temporalio.api.enums.v1.StreamErrorReason.STREAM_ERROR_REASON_TOO_LARGE,
     )
-    ref = sdk.StreamRef(id="s")
     body = temporalio.api.common.v1.Payload(data=b"x")
     client = _producer_of("client")
+    checks = temporalio.client._stream_store
 
-    def create(**fields: Any) -> Message:
-        fields = {"new_stream_ref": ref, **fields}
-        return sdk.CreateStreamRequest(**fields)
+    # Each helper returns the check of one Store request.
+    def create(**fields: Any) -> Callable[[], None]:
+        fields = {"stream_id": "s", **fields}
+        return functools.partial(
+            checks._check_create, proto.CreateStreamRequest(**fields)
+        )
 
     def append(
         producer: temporalio.api.stream.v1.Producer | None = client, **fields: Any
-    ) -> Message:
+    ) -> Callable[[], None]:
         fields = {
-            "stream_ref": ref,
+            "stream_id": "s",
             "records": [temporalio.api.stream.v1.AppendRecord(body=body)] * 2,
             **fields,
         }
-        return sdk.AppendRecordsRequest(producer=producer, **fields)
+        request = proto.AppendRecordsRequest(producer=producer, **fields)
+        return functools.partial(checks._check_append, request, limits)
 
-    def read(**fields: Any) -> Message:
-        fields = {"stream_ref": ref, **fields}
-        return sdk.ReadRecordsRequest(**fields)
+    def read(**fields: Any) -> Callable[[], None]:
+        fields = {"stream_id": "s", **fields}
+        return functools.partial(checks._check_read, proto.ReadRecordsRequest(**fields))
 
-    def describe(**fields: Any) -> Message:
-        fields = {"stream_ref": ref, **fields}
-        return sdk.DescribeStreamRequest(**fields)
+    def describe(stream_id: str) -> Callable[[], None]:
+        return functools.partial(checks._check_stream_id, stream_id)
 
     activity = {"attempt_scheduled_time": {"seconds": 1}, "attempt": 1}
     task = {"started_event_id": 3, "attempt": 1}
     no_id = "The Stream id is empty"
     # Each of the 2049 characters has two bytes in UTF-8.
-    long_id = sdk.StreamRef(id="é" * 2049)
+    long_id = "é" * 2049
     long_id_message = "The Stream id has 4098 bytes, more than 4096"
     cases: list[
-        tuple[Message, temporalio.api.enums.v1.StreamErrorReason.ValueType, str]
+        tuple[
+            Callable[[], None],
+            temporalio.api.enums.v1.StreamErrorReason.ValueType,
+            str,
+        ]
     ] = [
-        (create(new_stream_ref=sdk.StreamRef()), invalid, no_id),
-        (create(new_stream_ref=long_id), invalid, long_id_message),
+        (create(stream_id=""), invalid, no_id),
+        (create(stream_id=long_id), invalid, long_id_message),
         (create(id_conflict_policy=99), invalid, "The conflict policy 99 is unknown"),
-        (append(stream_ref=sdk.StreamRef()), invalid, no_id),
+        (append(stream_id=""), invalid, no_id),
         (append(None), invalid, "The request has no Producer"),
         (
             append(temporalio.api.stream.v1.Producer()),
@@ -958,8 +1012,8 @@ async def test_a_bad_request_fails_before_the_store() -> None:
             too_large,
             "The batch has 3 Records, more than 2",
         ),
-        (read(stream_ref=sdk.StreamRef()), invalid, no_id),
-        (read(stream_ref=long_id), invalid, long_id_message),
+        (read(stream_id=""), invalid, no_id),
+        (read(stream_id=long_id), invalid, long_id_message),
         (
             read(after_offset=b"o" * 1025),
             invalid,
@@ -979,12 +1033,12 @@ async def test_a_bad_request_fails_before_the_store() -> None:
             invalid,
             "wait exceeds the protobuf Duration range",
         ),
-        (describe(stream_ref=sdk.StreamRef()), invalid, no_id),
-        (describe(stream_ref=long_id), invalid, long_id_message),
+        (describe(""), invalid, no_id),
+        (describe(long_id), invalid, long_id_message),
         # A request that breaks two rules fails with the rule that Core checks first.
-        (create(new_stream_ref=sdk.StreamRef(), id_conflict_policy=99), invalid, no_id),
+        (create(stream_id="", id_conflict_policy=99), invalid, no_id),
         (
-            append(temporalio.api.stream.v1.Producer(), stream_ref=sdk.StreamRef()),
+            append(temporalio.api.stream.v1.Producer(), stream_id=""),
             invalid,
             no_id,
         ),
@@ -1074,26 +1128,17 @@ async def test_a_bad_request_fails_before_the_store() -> None:
         for name in fields.keys() & words.keys():
             missing = append(_producer_of(kind, **{name: ""}))
             cases.append((missing, invalid, f"The Producer has no {words[name]}"))
-    for codec in (None, ContextCodec()):
-        for request, reason, message in cases:
-            with failure_note(f"{message}, with a codec: {codec is not None}"):
-                with pytest.raises(temporalio.streams.StreamError) as raised:
-                    await temporalio.client._stream_store._call_store(
-                        store,
-                        limits,
-                        codec,
-                        request,
-                        None,
-                        temporalio.streams.StreamStoreCallContext(),
-                    )
-                assert (raised.value.reason, raised.value.message) == (reason, message)
-    assert not store.calls
+    for check, reason, message in cases:
+        with failure_note(message):
+            with pytest.raises(temporalio.streams.StreamError) as raised:
+                check()
+            assert (raised.value.reason, raised.value.message) == (reason, message)
 
     # The largest values that the checks take.
-    longest_id = sdk.StreamRef(id="é" * 2048)
+    longest_id = "é" * 2048
     largest_time = {"seconds": 0, "nanos": 999_999_999}
     taken = [
-        create(new_stream_ref=longest_id),
+        create(stream_id=longest_id),
         *(append(_producer_of(kind)) for kind in _PRODUCER_KINDS),
         append(
             _producer_of(
@@ -1110,16 +1155,14 @@ async def test_a_bad_request_fails_before_the_store() -> None:
             )
         ),
         read(
-            stream_ref=longest_id,
+            stream_id=longest_id,
             after_offset=b"o" * 1024,
             wait={"seconds": 315_576_000_000, "nanos": 999_999_999},
         ),
-        describe(stream_ref=longest_id),
+        describe(longest_id),
     ]
-    for request in taken:
-        temporalio.client._stream_store._check_request(
-            temporalio.client._stream_store._store_request(request), limits
-        )
+    for check in taken:
+        check()
 
 
 def test_the_producer_check_has_each_id_of_each_kind_in_proto_order() -> None:
@@ -1168,7 +1211,7 @@ def test_the_append_check_measures_each_record_in_its_stored_size() -> None:
         ]
         largest, total, count = max(sizes), sum(sizes), len(sizes)
         with failure_note(f"case {case}"):
-            temporalio.client._stream_store._check_request(
+            temporalio.client._stream_store._check_append(
                 request, _StreamLimits(largest, total, count)
             )
             over_record = (
@@ -1184,7 +1227,7 @@ def test_the_append_check_measures_each_record_in_its_stored_size() -> None:
             over_both = (_StreamLimits(largest - 1, total - 1, count), over_record[1])
             for limits, message in (over_record, over_batch, over_both):
                 with pytest.raises(temporalio.streams.StreamError) as raised:
-                    temporalio.client._stream_store._check_request(request, limits)
+                    temporalio.client._stream_store._check_append(request, limits)
                 assert (raised.value.reason, raised.value.message) == (
                     too_large,
                     message,
@@ -1663,41 +1706,3 @@ def test_store_settings_must_name_a_store() -> None:
         [FaultStore()], store_settings={"memory": settings}
     )
     assert config.store_settings["memory"] == settings
-
-
-def test_a_new_client_must_keep_the_store_settings() -> None:
-    check = temporalio.worker._workflow_streams._check_stream_swap
-    slow = temporalio.streams.StreamStoreSettings(try_deadline=timedelta(minutes=1))
-
-    def config(**settings: Any) -> temporalio.streams.StreamConfig:
-        memory = FaultStore()
-        return temporalio.streams.StreamConfig(
-            [memory, FaultStore("other")],
-            store_selector=lambda _: memory,
-            **settings,
-        )
-
-    check(config(), config())
-    check(
-        config(store_settings={"memory": slow}), config(store_settings={"memory": slow})
-    )
-    # Both give each Store the same settings.
-    check(
-        config(store_settings={"memory": temporalio.streams.StreamStoreSettings()}),
-        config(),
-    )
-    check(
-        config(default_store_settings=slow, store_settings={"memory": slow}),
-        config(store_settings={"memory": slow, "other": slow}),
-    )
-    refused: list[dict[str, Any]] = [
-        {"default_store_settings": slow},
-        {"store_settings": {"memory": slow}},
-        {"store_settings": {"other": slow}},
-    ]
-    for settings in refused:
-        with failure_note(f"settings: {settings}"):
-            with pytest.raises(ValueError, match="Store settings"):
-                check(config(), config(**settings))
-            with pytest.raises(ValueError, match="Store settings"):
-                check(config(**settings), config())
