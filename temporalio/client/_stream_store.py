@@ -363,12 +363,12 @@ def _create_request(
 
 async def _create_stream(
     store: temporalio.streams.StreamStore,
-    request: models.CreateStreamRequest[Any],
+    create: CreateStreamRequest,
     request_id: str,
     context: temporalio.streams.StreamStoreCallContext,
     timeout: timedelta | None,
 ) -> sdk.CreateStreamResponse:
-    create = _create_request(request)
+    """Send a checked create to ``store``, and check its answer."""
     response = await _call_method(
         store,
         "CreateStream",
@@ -467,11 +467,11 @@ def _describe_request(
 
 async def _describe_stream(
     store: temporalio.streams.StreamStore,
-    request: models.DescribeStreamRequest[Any],
+    describe: DescribeStreamRequest,
     context: temporalio.streams.StreamStoreCallContext,
     timeout: timedelta | None,
 ) -> DescribeStreamResponse:
-    describe = _describe_request(request)
+    """Send a checked describe to ``store``, and check its answer."""
     response = await _call_method(
         store,
         "DescribeStream",
@@ -557,7 +557,9 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
     response: google.protobuf.message.Message
     if isinstance(request, models.CreateStreamRequest):
         store = stream_config._store_for(request.new_stream_ref, client.namespace)
-        response = await _create_stream(store, request, request_id, context, timeout)
+        response = await _create_stream(
+            store, _create_request(request), request_id, context, timeout
+        )
     elif isinstance(request, models.AppendRecordsRequest):
         store = stream_config._store_for(request.stream_ref, client.namespace)
         response = await _append_records(
@@ -576,7 +578,9 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
         )
     elif isinstance(request, models.DescribeStreamRequest):
         store = stream_config._store_for(request.stream_ref, client.namespace)
-        response = await _describe_stream(store, request, context, timeout)
+        response = await _describe_stream(
+            store, _describe_request(request), context, timeout
+        )
     else:
         raise TypeError(f"{type(request).__name__} is not a Stream request")
     result_type = (
