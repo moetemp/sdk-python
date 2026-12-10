@@ -71,7 +71,6 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
     def __init__(self, instance: _WorkflowInstanceImpl) -> None:
         self._instance = instance
         self._appends: dict[int, asyncio.Future[StreamAppended]] = {}
-        self.task_error: Exception | None = None
 
     async def start(
         self, input: StartNexusOperationInput[Any, OutputT]
@@ -159,16 +158,11 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
     def _store(self, ref: models.StreamRef[Any]) -> temporalio.streams.StreamStore:
         config = self._stream_config()
         if config is None:
-            raise self._fail_task(
-                ValueError(
-                    "Worker or Replayer has no stream_config, which every "
-                    "Stream call requires, also in a replay."
-                )
+            raise ValueError(
+                "Worker or Replayer has no stream_config, which every Stream call "
+                "requires, also in a replay."
             )
-        try:
-            return config._store_for(ref, self._instance._info.namespace)
-        except Exception as err:
-            raise self._fail_task(err)
+        return config._store_for(ref, self._instance._info.namespace)
 
     def resolve_append(
         self, job: temporalio.bridge.proto.workflow_activation.ResolveStreamAppend
@@ -237,21 +231,14 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
                 or error.reason
                 == StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE
             ):
-                # Workflow code could catch an error of this call, so fail the task and
-                # keep it out of History, as for an outage during an append.
-                outage = RuntimeError(f"Stream Store call {operation} failed")
-                outage.__cause__ = err
-                raise self._fail_task(outage)
+                # This error is no Temporal failure, so it fails the Workflow Task
+                # unless the Workflow's failure exception types include it. The next
+                # attempt of the task calls the Store again.
+                raise RuntimeError(
+                    f"The Stream Store '{store.name()}' didn't serve the {operation} "
+                    f"call: {err.__cause__ or err}"
+                ) from err
             raise error from err
-
-    def _fail_task(self, error: Exception) -> Exception:
-        """Fail the Workflow Task with ``error``, even if Workflow code catches it.
-
-        Otherwise the task could complete, and History would record a call that no
-        Store served.
-        """
-        self.task_error = self._instance._current_activation_error = error
-        return error
 
     def _stream_config(self) -> temporalio.streams.StreamConfig | None:
         functions = self._instance._extern_functions

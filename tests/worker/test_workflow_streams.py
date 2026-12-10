@@ -60,7 +60,6 @@ from temporalio.converter import (
     ExternalStorage,
     WorkflowSerializationContext,
 )
-from temporalio.exceptions import ApplicationError
 from temporalio.nexus.system.stream_service import StreamRef as ModelRef
 from temporalio.nexus.system.stream_service.models import (
     CreateStreamResult,
@@ -551,7 +550,16 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
     ).HasField("successful")
 
 
+@workflow.defn
+class _OneCallWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        [[call]] = _Script.phases
+        await _ScriptWorkflow()._call({}, call)
+
+
 @pytest.mark.parametrize("replaying", [False, True])
+@pytest.mark.parametrize("workflow_errors", [False, True])
 @pytest.mark.parametrize(
     ("operation", "failure"),
     [
@@ -561,8 +569,8 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
     ]
     + [(op, "selector") for op in ("create", "append", "describe")],
 )
-async def test_store_failures_fail_the_task_even_when_workflow_errors_are_enabled(
-    operation: str, failure: str, replaying: bool
+async def test_a_call_that_no_store_served_fails_the_task_or_the_workflow_by_its_failure_types(
+    operation: str, failure: str, workflow_errors: bool, replaying: bool
 ) -> None:
     store = MemoryStreamStore(name="a")
 
@@ -570,7 +578,7 @@ async def test_store_failures_fail_the_task_even_when_workflow_errors_are_enable
         _context: temporalio.streams.StreamSelectContext,
     ) -> temporalio.streams.StreamStore:
         if failure == "selector":
-            raise ApplicationError("The selector has no Store for this Stream")
+            raise LookupError("The selector has no Store for this Stream")
         return store
 
     call = _Call(
@@ -583,9 +591,9 @@ async def test_store_failures_fail_the_task_even_when_workflow_errors_are_enable
     )
     _Script.phases = [[call]]
     instance = _new_instance(
-        _ScriptWorkflow,
+        _OneCallWorkflow,
         temporalio.streams.StreamConfig([store], store_selector=selector),
-        failure_exception_types=[Exception],
+        failure_exception_types=[Exception] if workflow_errors else [],
     )
     completion = await _activate(
         instance,
@@ -597,7 +605,18 @@ async def test_store_failures_fail_the_task_even_when_workflow_errors_are_enable
         completion = await _activate(
             instance, _resolve_call(call, 1), replaying=replaying
         )
-    assert completion.HasField("failed")
+    if workflow_errors:
+        [command] = completion.successful.commands
+        raised = command.fail_workflow_execution.failure
+    else:
+        raised = completion.failed.failure
+    if failure == "selector":
+        assert raised.message == "The selector has no Store for this Stream"
+    else:
+        name = "CreateStream" if operation == "create" else "DescribeStream"
+        assert raised.message.startswith(
+            f"The Stream Store 'a' didn't serve the {name} call: "
+        )
     assert (
         await _activate(
             instance, WorkflowActivationJob(remove_from_cache=RemoveFromCache())

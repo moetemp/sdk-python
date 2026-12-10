@@ -507,7 +507,6 @@ class _WorkflowInstanceImpl(  # type: ignore[reportImplicitAbstractClass]
         self._finished_nexus_update_ids.clear()
 
         self._current_activation_error: Exception | None = None
-        self._streams.task_error = None
         self._deployment_version_for_current_task = (
             act.deployment_version_for_current_task
         )
@@ -586,14 +585,10 @@ class _WorkflowInstanceImpl(  # type: ignore[reportImplicitAbstractClass]
                         check_conditions=index == 1 or index == 2, jobs=act.jobs
                     )
         except Exception as err:
-            # A Stream call that no Store served fails the task, so that the task runs
-            # again, even when the Workflow's failure types include its error.
-            if self._streams.task_error:
-                activation_err = self._streams.task_error
             # We want some errors during activation, like those that can happen
             # during payload conversion, to be able to fail the workflow not the
             # task
-            elif self.workflow_is_failure_exception(err):
+            if self.workflow_is_failure_exception(err):
                 try:
                     self._set_workflow_failure(err)
                 except Exception as inner_err:
