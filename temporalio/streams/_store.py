@@ -257,9 +257,9 @@ class StreamConfig:
     :py:attr:`max_batch_bytes` and :py:attr:`max_batch_records` before the Store
     gets it, and raises ``STREAM_ERROR_REASON_TOO_LARGE`` for any violation.
 
-    A Worker takes the Stream config of its client when it starts, and keeps it for
-    the Stream calls of Workflow code. So a client that replaces the Worker's client
-    must have the same Stream config.
+    A Worker keeps the Stream config of the client that it was created with for the
+    Stream calls of Workflow code. A client that replaces the Worker's client changes
+    only the Stream calls of Activity code, so give it the same Stream config.
 
     .. warning::
         This API is experimental and subject to change.

@@ -60,6 +60,7 @@ from temporalio.converter import (
     ExternalStorage,
     WorkflowSerializationContext,
 )
+from temporalio.exceptions import ApplicationError
 from temporalio.nexus.system.stream_service import StreamRef as ModelRef
 from temporalio.nexus.system.stream_service.models import (
     CreateStreamResult,
@@ -568,7 +569,11 @@ class _OneCallWorkflow:
         for op in ("create", "describe")
         for failure in ("outage", "timeout", "unserved")
     ]
-    + [(op, "selector") for op in ("create", "append", "describe")],
+    + [
+        (op, failure)
+        for op in ("create", "append", "describe")
+        for failure in ("selector", "selector failure", "no config")
+    ],
 )
 async def test_a_call_that_no_store_served_fails_the_task_or_the_workflow_by_its_failure_types(
     operation: str, failure: str, workflow_errors: bool, replaying: bool
@@ -580,6 +585,10 @@ async def test_a_call_that_no_store_served_fails_the_task_or_the_workflow_by_its
     ) -> temporalio.streams.StreamStore:
         if failure == "selector":
             raise LookupError("The selector has no Store for this Stream")
+        # A Temporal failure of the selector fails the Workflow, as it does when
+        # Workflow code raises it.
+        if failure == "selector failure":
+            raise ApplicationError("The selector has no Store for this Stream")
         return store
 
     call = _Call(
@@ -593,7 +602,9 @@ async def test_a_call_that_no_store_served_fails_the_task_or_the_workflow_by_its
     _Script.phases = [[call]]
     instance = _new_instance(
         _OneCallWorkflow,
-        temporalio.streams.StreamConfig([store], store_selector=selector),
+        None
+        if failure == "no config"
+        else temporalio.streams.StreamConfig([store], store_selector=selector),
         failure_exception_types=[Exception] if workflow_errors else [],
     )
     completion = await _activate(
@@ -601,17 +612,19 @@ async def test_a_call_that_no_store_served_fails_the_task_or_the_workflow_by_its
         WorkflowActivationJob(initialize_workflow=InitializeWorkflow()),
         replaying=replaying,
     )
-    if failure != "selector":
+    if failure in ("outage", "timeout", "unserved"):
         assert len(completion.successful.commands) == 1
         completion = await _activate(
             instance, _resolve_call(call, 1), replaying=replaying
         )
-    if workflow_errors:
+    if workflow_errors or failure == "selector failure":
         [command] = completion.successful.commands
         raised = command.fail_workflow_execution.failure
     else:
         raised = completion.failed.failure
-    if failure == "selector":
+    if failure == "no config":
+        assert raised.message.startswith("Worker or Replayer has no stream_config")
+    elif failure.startswith("selector"):
         assert raised.message == "The selector has no Store for this Stream"
     else:
         name = "CreateStream" if operation == "create" else "DescribeStream"

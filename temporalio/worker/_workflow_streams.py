@@ -206,8 +206,8 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
                 args=(operation, store.name(), request.SerializeToString(), request_id),
                 activity_id=None,
                 # Half the task timeout ends a hung call before the Workflow Task
-                # heartbeats, and an outage fails the task immediately, so neither
-                # writes to History.
+                # heartbeats. One attempt ends a call immediately at an outage. So by
+                # default the task fails, and neither writes to History.
                 schedule_to_close_timeout=instance._info.task_timeout / 2,
                 schedule_to_start_timeout=None,
                 start_to_close_timeout=None,
@@ -252,8 +252,8 @@ async def _wait(result: asyncio.Future[_T]) -> _T:
     when it comes.
     """
     try:
-        # `await result` would pass the cancel on to a Local Activity, and then wait
-        # for the Activity to end.
+        # `await result` would get the cancel of a Local Activity as an Activity
+        # error, which reads as a call that no Store served.
         await asyncio.wait([result])
     except asyncio.CancelledError:
         result.cancel()

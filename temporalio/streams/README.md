@@ -55,10 +55,13 @@ already made when only its answer got lost.
 
 - Appends are at-least-once. A Workflow Task retry can write its batch again, as a
   later attempt of the same Producer.
-- A Store outage fails the Workflow Task, so the task runs again. Core fails the task
-  for an append. A create or a describe raises a `RuntimeError`, and a call with no
-  Store to go to raises a `ValueError`. Both fail the task unless Workflow code
-  catches them or the Workflow's failure exception types include them.
+- Core fails the Workflow Task for a Store outage during an append, so the task runs
+  again. Workflow code never gets that error.
+- A Store outage during a create or a describe raises a `RuntimeError`, and a call
+  with no Store to go to raises a `ValueError`. Like any other error of Workflow code,
+  they fail the Workflow Task unless Workflow code catches them or the Workflow's
+  failure exception types include them. An error that the Store selector raises
+  reaches Workflow code as it is.
 - Core has no command for create and describe, so they run as Local Activities and
   pass through Worker interceptors.
 - Await each call before the Workflow completes. Core can drop a call that's still

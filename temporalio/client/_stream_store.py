@@ -3,7 +3,7 @@
 The server doesn't run Stream calls. The generated Stream client starts each call
 as a system Nexus operation, and the end of the client's interceptor chain sends it
 here instead, to a Store of the client's ``StreamConfig``. This module checks each
-request the way Core checks the calls of Workflow code, so both paths refuse the
+request the way Core checks the appends of Workflow code, so both paths refuse the
 same requests.
 """
 
@@ -283,8 +283,9 @@ async def _call_method(
 
     * Core resends a Workflow append.
     * An Activity's retry policy runs the Activity again.
-    * A Workflow create or describe runs as a Local Activity with one attempt, so the
-      Workflow Task fails instead, and the task's next attempt calls the Store again.
+    * A Workflow create or describe runs as a Local Activity with one attempt. Its
+      outage raises an error that fails the Workflow Task by default, and the task's
+      next attempt calls the Store again.
 
     So an unknown exception, or no answer within ``timeout``, becomes
     ``STORE_UNAVAILABLE``, which they retry. A response of the wrong type becomes
