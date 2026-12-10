@@ -10,10 +10,12 @@ import pytest
 import temporalio.streams
 import temporalio.streams.workflow
 from temporalio import activity, workflow
-from temporalio.api.enums.v1 import EventType, TaskQueueType
+from temporalio.api.enums.v1 import EventType, StreamErrorReason, TaskQueueType
 from temporalio.api.streamservice.v1 import (
     AppendRecordsRequest,
     CreateStreamRequest,
+    CreateStreamResponse,
+    DescribeStreamResponse,
     ReadRecordsRequest,
 )
 from temporalio.api.taskqueue.v1 import TaskQueue
@@ -39,6 +41,7 @@ from tests.helpers.streams import (
     FaultStore,
     Hold,
     RunOptions,
+    answers,
     failure_note,
     loses_answer,
     raises,
@@ -360,6 +363,35 @@ async def test_a_worker_with_only_workflows_creates_a_stream(client: Client) -> 
     assert ran.result == [["memory", True], [""]]
     assert interceptor.types == ["__temporal_stream_store_call"] * 2
     assert not pollers
+
+
+async def test_workflow_code_gets_a_store_answer_that_breaks_the_contract_as_corrupt(
+    client: Client,
+) -> None:
+    store = FaultStore()
+    client = stream_client(client, store)
+    store.faults["create_stream"].append(answers(CreateStreamResponse(created=False)))
+    store.faults["describe_stream"].append(
+        answers(DescribeStreamResponse(last_offset=bytes(1025)))
+    )
+    calls: list[list[Any]] = [["create", "s"], ["create", "s"], ["describe", "s"]]
+    # The replay gets each error from History, and the Store has no fault left for it.
+    ran = await run(client, RunOptions(_CallsWorkflow, [calls], replay=True))
+    corrupt = StreamErrorReason.STREAM_ERROR_REASON_STORE_CORRUPT
+    assert ran.result == [
+        [
+            "error",
+            corrupt,
+            "The Store returned an existing Stream without the UseExisting policy",
+        ],
+        ["memory", True],
+        [
+            "error",
+            corrupt,
+            "The last offset from the Store has 1025 bytes, more than 1024",
+        ],
+    ]
+    assert not any(store.faults.values())
 
 
 @activity.defn
