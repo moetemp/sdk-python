@@ -3,8 +3,8 @@
 The server doesn't run Stream calls. The generated Stream client starts each call
 as a system Nexus operation, and the end of the client's interceptor chain sends it
 here instead, to a Store of the client's ``StreamConfig``. This module checks each
-request the way Core checks the appends of Workflow code, so both paths refuse the
-same requests.
+request, and the answer to a create and to a describe, the way the Stream runtime in
+Core's ``temporalio-streams`` crate does.
 """
 
 from __future__ import annotations
@@ -175,6 +175,27 @@ def _check_read(request: ReadRecordsRequest) -> None:
             raise _invalid("wait exceeds the protobuf Duration range")
 
 
+def _check_create_answer(
+    request: CreateStreamRequest, response: CreateStreamResponse
+) -> None:
+    # Without the use-existing policy, a create gives its caller a new Stream or an
+    # error, so an existing Stream must not pass as a new one.
+    use_existing = StreamIdConflictPolicy.STREAM_ID_CONFLICT_POLICY_USE_EXISTING
+    if not response.created and request.id_conflict_policy != use_existing:
+        raise _corrupt(
+            "The Store returned an existing Stream without the UseExisting policy"
+        )
+
+
+def _check_describe_answer(response: DescribeStreamResponse) -> None:
+    size = len(response.last_offset)
+    if size > _MAX_OFFSET_BYTES:
+        raise _corrupt(
+            f"The last offset from the Store has {size} bytes, more than "
+            f"{_MAX_OFFSET_BYTES}"
+        )
+
+
 def _check_stream_id(stream_id: str) -> None:
     if not stream_id:
         raise _invalid("The Stream id is empty")
@@ -270,6 +291,12 @@ def _too_large(message: str) -> StreamError:
     return StreamError(message, reason=StreamErrorReason.STREAM_ERROR_REASON_TOO_LARGE)
 
 
+def _corrupt(message: str) -> StreamError:
+    return StreamError(
+        message, reason=StreamErrorReason.STREAM_ERROR_REASON_STORE_CORRUPT
+    )
+
+
 async def _call_method(
     store: temporalio.streams.StreamStore,
     operation: str,
@@ -313,10 +340,9 @@ async def _call_method(
             reason=StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE,
         ) from err
     if not isinstance(response, response_type):
-        raise StreamError(
+        raise _corrupt(
             f"The Stream Store '{store.name()}' answered the {operation} call with "
-            f"{type(response).__name__}, not with {response_type.__name__}",
-            reason=StreamErrorReason.STREAM_ERROR_REASON_STORE_CORRUPT,
+            f"{type(response).__name__}, not with {response_type.__name__}"
         )
     return response
 
@@ -337,12 +363,12 @@ def _create_request(
 
 async def _create_stream(
     store: temporalio.streams.StreamStore,
-    request: models.CreateStreamRequest[Any],
+    create: CreateStreamRequest,
     request_id: str,
     context: temporalio.streams.StreamStoreCallContext,
     timeout: timedelta | None,
 ) -> sdk.CreateStreamResponse:
-    create = _create_request(request)
+    """Send a checked create to ``store``, and check its answer."""
     response = await _call_method(
         store,
         "CreateStream",
@@ -350,6 +376,7 @@ async def _create_stream(
         CreateStreamResponse,
         timeout,
     )
+    _check_create_answer(create, response)
     # Each later call of the created Stream goes to this Store, whatever the
     # selector picks then.
     return sdk.CreateStreamResponse(
@@ -440,18 +467,20 @@ def _describe_request(
 
 async def _describe_stream(
     store: temporalio.streams.StreamStore,
-    request: models.DescribeStreamRequest[Any],
+    describe: DescribeStreamRequest,
     context: temporalio.streams.StreamStoreCallContext,
     timeout: timedelta | None,
 ) -> DescribeStreamResponse:
-    describe = _describe_request(request)
-    return await _call_method(
+    """Send a checked describe to ``store``, and check its answer."""
+    response = await _call_method(
         store,
         "DescribeStream",
         lambda: store.describe_stream(describe, context=context),
         DescribeStreamResponse,
         timeout,
     )
+    _check_describe_answer(response)
+    return response
 
 
 def _shorten_wait(read: ReadRecordsRequest, timeout: timedelta | None) -> None:
@@ -528,7 +557,9 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
     response: google.protobuf.message.Message
     if isinstance(request, models.CreateStreamRequest):
         store = stream_config._store_for(request.new_stream_ref, client.namespace)
-        response = await _create_stream(store, request, request_id, context, timeout)
+        response = await _create_stream(
+            store, _create_request(request), request_id, context, timeout
+        )
     elif isinstance(request, models.AppendRecordsRequest):
         store = stream_config._store_for(request.stream_ref, client.namespace)
         response = await _append_records(
@@ -547,7 +578,9 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
         )
     elif isinstance(request, models.DescribeStreamRequest):
         store = stream_config._store_for(request.stream_ref, client.namespace)
-        response = await _describe_stream(store, request, context, timeout)
+        response = await _describe_stream(
+            store, _describe_request(request), context, timeout
+        )
     else:
         raise TypeError(f"{type(request).__name__} is not a Stream request")
     result_type = (
