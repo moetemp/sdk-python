@@ -382,6 +382,7 @@ class _SwapWorkflow:
         created = await temporalio.streams.workflow.create_stream(id=own, body_type=int)
         await workflow.wait_condition(lambda: self._swapped)
         await created.append(1)
+        await created.describe()
         stream = temporalio.streams.workflow.get_stream(StreamRef[int](id=shared))
         await stream.append(2)
         await workflow.execute_activity(
@@ -425,12 +426,13 @@ async def test_workflow_code_keeps_the_stream_config_of_the_workers_first_client
                 during=swap,
             )
             assert (await run(before, options)).result == "first"
-            # After the swap, the appends of Workflow code still go to the Store of the
+            # After the swap, the calls of Workflow code still go to the Store of the
             # first client. The Activity calls through the Worker's new client.
             assert _calls(first) == [
                 ("CreateStreamRequest", "shared"),
                 ("CreateStreamRequest", "own"),
                 ("AppendRecordsRequest", "own"),
+                ("DescribeStreamRequest", "own"),
                 ("AppendRecordsRequest", "shared"),
             ]
             assert _calls(other) == [

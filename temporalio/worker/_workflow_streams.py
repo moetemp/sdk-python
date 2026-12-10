@@ -20,7 +20,7 @@ keep that Store.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import google.protobuf.json_format
@@ -281,35 +281,41 @@ class _StreamCall(temporalio.workflow.NexusOperationHandle[OutputT]):
         return False
 
 
-@temporalio.activity.defn(name=_STORE_CALL_ACTIVITY)
-async def _stream_store_call(  # pyright: ignore[reportUnusedFunction]
-    operation: str, store: str, request: bytes, request_id: str | None
-) -> bytes:
-    """Run a create or a describe of Workflow code as a Local Activity.
+def _store_call_activity(  # pyright: ignore[reportUnusedFunction]
+    stream_config: temporalio.streams.StreamConfig,
+) -> Callable[[str, str, bytes, str | None], Awaitable[bytes]]:
+    """Return the Local Activity that runs a create or a describe of Workflow code.
 
-    The create result has the ref with the selected Store's name, so a replay keeps
-    the same ref.
+    The Activity calls the Stores of the Worker's Stream config, as Core does for the
+    appends of Workflow code. So a Workflow keeps its Stores when the Worker gets a
+    new client.
     """
-    info = temporalio.activity.info()
-    if not info.is_local or operation not in ("CreateStream", "DescribeStream"):
-        raise temporalio.exceptions.ApplicationError(
-            f"{_STORE_CALL_ACTIVITY} is an Activity of the SDK, which only runs "
-            "a create or a describe of a Stream as a Local Activity",
-            non_retryable=True,
+
+    @temporalio.activity.defn(name=_STORE_CALL_ACTIVITY)
+    async def stream_store_call(
+        operation: str, store: str, request: bytes, request_id: str | None
+    ) -> bytes:
+        info = temporalio.activity.info()
+        if not info.is_local or operation not in ("CreateStream", "DescribeStream"):
+            raise temporalio.exceptions.ApplicationError(
+                f"{_STORE_CALL_ACTIVITY} is an Activity of the SDK, which only runs "
+                "a create or a describe of a Stream as a Local Activity",
+                non_retryable=True,
+            )
+        response = await _call_operation(
+            stream_config._store(store), operation, request, request_id
         )
-    stream_config = temporalio.activity.client()._config["stream_config"]
-    if stream_config is None:
-        raise ValueError("Client of this Worker has no stream_config.")
-    response = await _call_operation(
-        stream_config._store(store), operation, request, request_id
-    )
-    if isinstance(response, proto.CreateStreamResponse):
-        stream_id = proto.CreateStreamRequest.FromString(request).stream_id
-        response = sdk.CreateStreamResponse(
-            stream_ref=sdk.StreamRef(id=stream_id, store=store),
-            created=response.created,
-        )
-    return response.SerializeToString()
+        # The create result has the ref with the selected Store's name, so a replay
+        # keeps the same ref.
+        if isinstance(response, proto.CreateStreamResponse):
+            stream_id = proto.CreateStreamRequest.FromString(request).stream_id
+            response = sdk.CreateStreamResponse(
+                stream_ref=sdk.StreamRef(id=stream_id, store=store),
+                created=response.created,
+            )
+        return response.SerializeToString()
+
+    return stream_store_call
 
 
 def _stream_error_from_failure(
