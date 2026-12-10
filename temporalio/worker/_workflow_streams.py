@@ -41,9 +41,10 @@ import temporalio.workflow
 from temporalio.api.enums.v1 import StreamErrorReason
 from temporalio.bridge.proto.workflow_activation import StreamAppended
 from temporalio.client._stream_store import (
-    _call_method,
     _create_request,
+    _create_stream,
     _describe_request,
+    _describe_stream,
     _model_from_proto,
     _model_to_proto,
     _StoreCaller,
@@ -306,29 +307,14 @@ def _store_call_activity(  # pyright: ignore[reportUnusedFunction]
         context = temporalio.streams.StreamStoreCallContext()
         if operation == "DescribeStream":
             describe = proto.DescribeStreamRequest.FromString(request)
-            described = await _call_method(
-                store,
-                operation,
-                lambda: store.describe_stream(describe, context=context),
-                proto.DescribeStreamResponse,
-                None,
-            )
+            described = await _describe_stream(store, describe, context, None)
             return described.SerializeToString()
         assert request_id is not None
         create = proto.CreateStreamRequest.FromString(request)
-        created = await _call_method(
-            store,
-            operation,
-            lambda: store.create_stream(create, request_id=request_id, context=context),
-            proto.CreateStreamResponse,
-            None,
-        )
         # The result has the ref with the selected Store's name, so a replay keeps
         # the same ref.
-        return sdk.CreateStreamResponse(
-            stream_ref=sdk.StreamRef(id=create.stream_id, store=store_name),
-            created=created.created,
-        ).SerializeToString()
+        created = await _create_stream(store, create, request_id, context, None)
+        return created.SerializeToString()
 
     return stream_store_call
 

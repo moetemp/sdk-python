@@ -724,6 +724,44 @@ async def test_each_store_failure_becomes_a_stream_error_with_its_reason() -> No
     assert not any(store.faults.values())
 
 
+async def test_a_store_answer_that_breaks_the_contract_is_corrupt() -> None:
+    store = FaultStore()
+    client = temporalio.client.Client(
+        Mock(spec=temporalio.service.ServiceClient),
+        stream_config=temporalio.streams.StreamConfig([store]),
+    )
+    policies = temporalio.nexus.system.stream_service.StreamIdConflictPolicy
+    existing = answers(proto.CreateStreamResponse(created=False))
+    # Only the use-existing policy lets a Store answer with an existing Stream.
+    for policy in (None, policies.StreamIdConflictPolicyFail):
+        with failure_note(f"policy {policy}"):
+            store.faults["create_stream"].append(existing)
+            with pytest.raises(temporalio.streams.StreamError) as raised:
+                await client.create_stream(id="s", id_conflict_policy=policy)
+            assert raised.value.reason == _CORRUPT
+            assert raised.value.message == (
+                "The Store returned an existing Stream without the UseExisting policy"
+            )
+    store.faults["create_stream"].append(existing)
+    stream = await client.create_stream(
+        id="s", id_conflict_policy=policies.StreamIdConflictPolicyUseExisting
+    )
+
+    # An offset has 1024 bytes at most.
+    longest = bytes(temporalio.client._stream_store._MAX_OFFSET_BYTES)
+    described = store.faults["describe_stream"]
+    described.append(answers(proto.DescribeStreamResponse(last_offset=longest)))
+    assert (await stream.describe()).last_offset == longest
+    described.append(answers(proto.DescribeStreamResponse(last_offset=longest + b"0")))
+    with pytest.raises(temporalio.streams.StreamError) as raised:
+        await stream.describe()
+    assert raised.value.reason == _CORRUPT
+    assert raised.value.message == (
+        "The last offset from the Store has 1025 bytes, more than 1024"
+    )
+    assert not any(store.faults.values())
+
+
 async def test_a_stream_operation_refuses_an_argument_that_is_not_a_stream_request() -> (
     None
 ):
