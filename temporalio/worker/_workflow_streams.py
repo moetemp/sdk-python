@@ -22,7 +22,7 @@ from __future__ import annotations
 import asyncio
 import functools
 from collections.abc import Callable, Generator
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import google.protobuf.json_format
 import google.protobuf.message
@@ -40,14 +40,16 @@ import temporalio.exceptions
 import temporalio.streams
 import temporalio.workflow
 from temporalio.api.enums.v1 import StreamErrorReason
+from temporalio.bridge.proto.workflow_activation import StreamAppended
 from temporalio.client._stream_store import (
-    _call_store,
+    _call_operation,
+    _check_stream_id,
+    _create_request,
     _model_from_proto,
     _model_to_proto,
-    _request_ref,
-    _sdk_request_type,
     _StoreCaller,
 )
+from temporalio.nexus.system.stream_service import models
 from temporalio.streams import StreamError
 
 from ._interceptor import StartLocalActivityInput, StartNexusOperationInput
@@ -56,6 +58,8 @@ if TYPE_CHECKING:
     from ._workflow_instance import _WorkflowInstanceImpl
 
 _STORE_CALL_ACTIVITY = "__temporal_stream_store_call"
+
+_T = TypeVar("_T")
 
 
 class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
@@ -66,52 +70,93 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
 
     def __init__(self, instance: _WorkflowInstanceImpl) -> None:
         self._instance = instance
-        self._appends: dict[int, asyncio.Future[Any]] = {}
+        self._appends: dict[int, asyncio.Future[StreamAppended]] = {}
         self.task_error: Exception | None = None
 
-    def start(
+    async def start(
         self, input: StartNexusOperationInput[Any, OutputT]
     ) -> temporalio.workflow.NexusOperationHandle[OutputT]:
-        """Start a Stream call, and add its command before returning, so that the
-        commands keep the order of the calls.
+        """Make a Stream call, and return its handle when the call is done.
 
-        A cancel only stops the caller's wait. Core still finishes appends and
-        reads, so the SDK drops their results when they come.
+        Each call adds its command before its first wait, so that the commands keep
+        the order of the calls.
         """
         instance = self._instance
         instance._assert_not_read_only("start a Stream call")
-        operation = input.operation_name
-        converters = (
+        request = input.input
+        response: google.protobuf.message.Message
+        if isinstance(request, models.AppendRecordsRequest):
+            response = await self._append(request)
+        elif isinstance(request, models.CreateStreamRequest):
+            response = await self._create(request)
+        elif isinstance(request, models.DescribeStreamRequest):
+            response = await self._describe(request)
+        else:
+            raise TypeError(
+                f"{type(request).__name__} is not a Stream request of Workflow code"
+            )
+        output_type: Any = input.output_type
+        return _StreamCall(
+            _model_from_proto(
+                response,
+                output_type,
+                instance._context_free_payload_converter,
+                instance._context_free_failure_converter,
+            )
+        )
+
+    async def _append(
+        self, request: models.AppendRecordsRequest[Any]
+    ) -> proto.AppendRecordsResponse:
+        instance = self._instance
+        store = self._store(request.stream_ref)
+        # The generated converter encodes each Record body with the Workflow's payload
+        # converter. Core adds the Producer, so the command has no Producer.
+        message = _model_to_proto(
+            request,
             instance._context_free_payload_converter,
             instance._context_free_failure_converter,
         )
-        model = input.input
-        result_type: Any = input.output_type
-        request = _model_to_proto(model, *converters)
-        store = self._store(_request_ref(request)).name()
-        result = _start_call(self, store, operation, request)
+        assert isinstance(message, sdk.AppendRecordsRequest)
+        seq = instance._next_seq("stream_append")
+        append = instance._add_command().append_to_stream
+        append.seq = seq
+        # Core checks the Store of a command on replay.
+        append.stream.id, append.stream.store = request.stream_ref.id, store.name()
+        append.bodies.extend(record.body for record in message.records)
+        result = self._appends[seq] = instance.create_future()
+        appended = await _wait(result)
+        return proto.AppendRecordsResponse(
+            first_offset=appended.first_offset, last_offset=appended.last_offset
+        )
 
-        async def call() -> OutputT:
-            # `asyncio.wait` ends at a cancel of this task. `await result` would pass the
-            # cancel on and wait for the cancelled Local Activity.
-            await asyncio.wait([result])
-            return _model_from_proto(
-                self._response(operation, request, result),
-                result_type,
-                *converters,
-            )
+    async def _create(
+        self, request: models.CreateStreamRequest[Any]
+    ) -> sdk.CreateStreamResponse:
+        store = self._store(request.new_stream_ref)
+        # Each run of a chain has the same first execution run id. A later run that
+        # creates the Stream again sends the first request id, and the Store takes it
+        # as a resend.
+        answer = await self._call_store(
+            store,
+            "CreateStream",
+            _create_request(request),
+            self._instance._info.first_execution_run_id,
+        )
+        # The result has the ref with the Store name, so a replay gets the Store of
+        # the first run.
+        return sdk.CreateStreamResponse.FromString(answer)
 
-        def stop(_: asyncio.Task[OutputT]) -> None:
-            if result.done():
-                return
-            result.cancel()
+    async def _describe(
+        self, request: models.DescribeStreamRequest[Any]
+    ) -> proto.DescribeStreamResponse:
+        store = self._store(request.stream_ref)
+        describe = proto.DescribeStreamRequest(stream_id=request.stream_ref.id)
+        _check_stream_id(describe.stream_id)
+        answer = await self._call_store(store, "DescribeStream", describe, None)
+        return proto.DescribeStreamResponse.FromString(answer)
 
-        task = instance.create_task(call(), name=f"stream: {operation}")
-        # A callback also runs for a task that is cancelled before its first step.
-        task.add_done_callback(stop)
-        return _StreamCall(task)
-
-    def _store(self, ref: sdk.StreamRef) -> temporalio.streams.StreamStore:
+    def _store(self, ref: models.StreamRef[Any]) -> temporalio.streams.StreamStore:
         config = self._stream_config()
         if config is None:
             raise self._fail_task(
@@ -147,18 +192,21 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
             )
         )
 
-    def _schedule_store_call(
+    async def _call_store(
         self,
-        store: str,
+        store: temporalio.streams.StreamStore,
         operation: str,
         request: google.protobuf.message.Message,
         request_id: str | None,
-    ) -> asyncio.Future[Any]:
+    ) -> bytes:
+        """Run a create or a describe as a Local Activity, and return its encoded
+        response.
+        """
         instance = self._instance
         activity = instance._outbound.start_local_activity(
             StartLocalActivityInput(
                 activity=_STORE_CALL_ACTIVITY,
-                args=(operation, store, request.SerializeToString(), request_id),
+                args=(operation, store.name(), request.SerializeToString(), request_id),
                 activity_id=None,
                 # Half the task timeout ends a hung call before the Workflow Task
                 # heartbeats, and an outage fails the task immediately, so neither
@@ -178,21 +226,8 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
         # Nothing awaits the Activity once Workflow code cancels its call, so read its
         # error here, or asyncio logs it as never retrieved.
         activity.add_done_callback(lambda done: done.cancelled() or done.exception())
-        return activity
-
-    def _response(
-        self,
-        operation: str,
-        request: google.protobuf.message.Message,
-        result: asyncio.Future[Any],
-    ) -> google.protobuf.message.Message:
-        if isinstance(request, sdk.AppendRecordsRequest):
-            appended = result.result()
-            return proto.AppendRecordsResponse(
-                first_offset=appended.first_offset, last_offset=appended.last_offset
-            )
         try:
-            answer = result.result()
+            return await _wait(activity)
         except temporalio.exceptions.FailureError as err:
             # A Store refusal comes as the failure of the attempt. A timeout comes
             # inside an Activity failure, which has no Stream details.
@@ -208,11 +243,6 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
                 outage.__cause__ = err
                 raise self._fail_task(outage)
             raise error from err
-        # The create result has the ref with the Store name, so a replay gets the
-        # Store of the first run.
-        if isinstance(request, sdk.CreateStreamRequest):
-            return sdk.CreateStreamResponse.FromString(answer)
-        return proto.DescribeStreamResponse.FromString(answer)
 
     def _fail_task(self, error: Exception) -> Exception:
         """Fail the Workflow Task with ``error``, even if Workflow code catches it.
@@ -231,53 +261,41 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
         )()
 
 
-def _start_call(
-    streams: _WorkflowStreams,
-    store: str,
-    operation: str,
-    request: google.protobuf.message.Message,
-) -> asyncio.Future[Any]:
-    """Add the command or Local Activity of one call, with the selected Store's name.
+async def _wait(result: asyncio.Future[_T]) -> _T:
+    """Wait for the result of a call. A cancel of the caller ends the wait
+    immediately and cancels ``result``.
 
-    Core checks the Store of a command on replay. A Local Activity uses the name to
-    call that Store.
+    Core still finishes an append that it has started, and the SDK drops its result
+    when it comes.
     """
-    instance = streams._instance
-    stream = sdk.StreamRef(id=_request_ref(request).id, store=store)
-    if isinstance(request, sdk.AppendRecordsRequest):
-        seq = instance._next_seq("stream_append")
-        append = instance._add_command().append_to_stream
-        append.seq = seq
-        append.stream.CopyFrom(stream)
-        append.bodies.extend(record.body for record in request.records)
-        result = streams._appends[seq] = instance.create_future()
-        return result
-    # Each run of a chain has the same first execution run id. A later run that
-    # creates the Stream again sends the first request id, and the Store takes it
-    # as a resend.
-    request_id = None
-    if isinstance(request, sdk.CreateStreamRequest):
-        request_id = instance._info.first_execution_run_id
-    return streams._schedule_store_call(store, operation, request, request_id)
+    try:
+        # `await result` would pass the cancel on to a Local Activity, and then wait
+        # for the Activity to end.
+        await asyncio.wait([result])
+    except asyncio.CancelledError:
+        result.cancel()
+        raise
+    return result.result()
 
 
 class _StreamCall(temporalio.workflow.NexusOperationHandle[OutputT]):
-    """The handle of a Workflow Stream call. A cancel stops the caller's wait, and
-    doesn't wait for the Store call to finish.
+    """The handle of a Workflow Stream call, which is done when Workflow code gets
+    the handle.
     """
 
-    def __init__(self, task: asyncio.Task[OutputT]) -> None:
-        self._task = task
+    def __init__(self, result: OutputT) -> None:
+        self._result = result
 
     @property
     def operation_token(self) -> str | None:
         return None
 
     def __await__(self) -> Generator[Any, Any, OutputT]:
-        return self._task.__await__()
+        yield from ()
+        return self._result
 
     def cancel(self) -> bool:
-        return self._task.cancel()
+        return False
 
 
 @temporalio.activity.defn(name=_STORE_CALL_ACTIVITY)
@@ -296,19 +314,18 @@ async def _stream_store_call(  # pyright: ignore[reportUnusedFunction]
             "a create or a describe of a Stream as a Local Activity",
             non_retryable=True,
         )
-    client = temporalio.activity.client()
-    stream_config = client._config["stream_config"]
+    stream_config = temporalio.activity.client()._config["stream_config"]
     if stream_config is None:
         raise ValueError("Client of this Worker has no stream_config.")
-    stream_request = _sdk_request_type(operation).FromString(request)
-    response = await _call_store(
-        stream_config._store(store),
-        stream_config._limits(),
-        client.data_converter.payload_codec,
-        stream_request,
-        request_id,
-        temporalio.streams.StreamStoreCallContext(),
+    response = await _call_operation(
+        stream_config._store(store), operation, request, request_id
     )
+    if isinstance(response, proto.CreateStreamResponse):
+        stream_id = proto.CreateStreamRequest.FromString(request).stream_id
+        response = sdk.CreateStreamResponse(
+            stream_ref=sdk.StreamRef(id=stream_id, store=store),
+            created=response.created,
+        )
     return response.SerializeToString()
 
 

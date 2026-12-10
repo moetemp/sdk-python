@@ -3456,7 +3456,7 @@ class _WorkflowOutboundImpl(
         self, input: StartNexusOperationInput[Any, OutputT]
     ) -> temporalio.workflow.NexusOperationHandle[OutputT]:
         if input.service == _STREAM_SERVICE.name:
-            return self._instance._streams.start(input)
+            return await self._instance._streams.start(input)
         return await self._instance._outbound_start_nexus_operation(input)
 
     def start_local_activity(

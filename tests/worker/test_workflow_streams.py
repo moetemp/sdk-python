@@ -26,14 +26,13 @@ from temporalio.api.failure.v1 import (
     Failure,
     TimeoutFailureInfo,
 )
-from temporalio.api.sdk.v1 import (
-    CreateStreamRequest,
-    CreateStreamResponse,
-    DescribeStreamRequest,
-    StreamRef,
-)
+from temporalio.api.sdk.v1 import CreateStreamResponse, StreamRef
 from temporalio.api.sdk.v1.external_storage_pb2 import ExternalStorageReference
-from temporalio.api.streamservice.v1 import DescribeStreamResponse
+from temporalio.api.streamservice.v1 import (
+    CreateStreamRequest,
+    DescribeStreamRequest,
+    DescribeStreamResponse,
+)
 from temporalio.bridge.proto.activity_result import (
     ActivityResolution,
 )
@@ -254,7 +253,6 @@ class _Call:
 
 class _Script:
     phases: list[list[_Call]] = []
-    late_cancels = False
     intercepted: list[tuple[str, Any]] = []
     local_activities: list[str] = []
 
@@ -266,11 +264,8 @@ class _ScriptWorkflow:
         streams: dict[str, Any] = {}
         for phase in _Script.phases:
             tasks = [asyncio.ensure_future(self._call(streams, call)) for call in phase]
-            # Each task makes its call in its first step, and the task of the call runs
-            # one step later.
+            # Each task makes its call in its first step.
             await asyncio.sleep(0)
-            if _Script.late_cancels:
-                await asyncio.sleep(0)
             for call, task in zip(phase, tasks):
                 if call.cancel:
                     task.cancel()
@@ -442,9 +437,8 @@ async def test_create_reports_an_existing_stream_as_not_created(
 
 
 @pytest.mark.parametrize("replaying", [False, True])
-@pytest.mark.parametrize("late_cancels", [False, True])
 async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order(
-    replaying: bool, late_cancels: bool
+    replaying: bool,
 ) -> None:
     a, b = MemoryStreamStore(name="a"), MemoryStreamStore(name="b")
     selects: list[temporalio.streams.StreamSelectContext] = []
@@ -469,7 +463,6 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
         ],
     ]
     _Script.phases, _Script.intercepted, _Script.local_activities = phases, [], []
-    _Script.late_cancels = late_cancels
     instance = _new_instance(
         _ScriptWorkflow,
         temporalio.streams.StreamConfig([a, b], store_selector=selector),
@@ -508,14 +501,14 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
                 assert request_id == (
                     "first-run" if call.operation == "create" else None
                 )
-                if call.operation == "create":
-                    assert CreateStreamRequest.FromString(
-                        raw
-                    ).new_stream_ref == StreamRef(id=call.stream)
-                else:
-                    assert DescribeStreamRequest.FromString(
-                        raw
-                    ).stream_ref == StreamRef(id=call.stream, store="a")
+                request_type = (
+                    CreateStreamRequest
+                    if call.operation == "create"
+                    else DescribeStreamRequest
+                )
+                assert request_type.FromString(raw) == request_type(
+                    stream_id=call.stream
+                )
                 if call.cancel:
                     cancelled.append(seq)
             jobs.append(_resolve_call(call, seq))
@@ -588,7 +581,7 @@ async def test_store_failures_fail_the_task_even_when_workflow_errors_are_enable
         timeout=failure == "timeout",
         unserved=failure == "unserved",
     )
-    _Script.phases, _Script.late_cancels = [[call]], False
+    _Script.phases = [[call]]
     instance = _new_instance(
         _ScriptWorkflow,
         temporalio.streams.StreamConfig([store], store_selector=selector),
