@@ -198,6 +198,8 @@ class WorkflowInstanceDetails:
         temporalio.converter.NexusSerializationContext | None
     ) = None
     """Serialization context of the Nexus operation handler that started the workflow, if any."""
+    stream_config: temporalio.streams.StreamConfig | None = None
+    """Stream Stores for the Stream calls of the workflow, if any."""
 
 
 class WorkflowInstance(ABC):
@@ -361,7 +363,7 @@ class _WorkflowInstanceImpl(  # type: ignore[reportImplicitAbstractClass]
         self._pending_nexus_operations: dict[int, _NexusOperationHandle] = {}
         self._pending_external_signals: dict[int, tuple[asyncio.Future, str]] = {}
         self._pending_external_cancels: dict[int, tuple[asyncio.Future, str]] = {}
-        self._streams = _WorkflowStreams(self)
+        self._streams = _WorkflowStreams(self, det.stream_config)
         # Keyed by type
         self._curr_seqs: dict[str, int] = {}
         # TODO(cretz): Any concerns about not sharing this? Maybe the types I
@@ -507,7 +509,6 @@ class _WorkflowInstanceImpl(  # type: ignore[reportImplicitAbstractClass]
         self._finished_nexus_update_ids.clear()
 
         self._current_activation_error: Exception | None = None
-        self._streams.task_error = None
         self._deployment_version_for_current_task = (
             act.deployment_version_for_current_task
         )
@@ -586,14 +587,10 @@ class _WorkflowInstanceImpl(  # type: ignore[reportImplicitAbstractClass]
                         check_conditions=index == 1 or index == 2, jobs=act.jobs
                     )
         except Exception as err:
-            # A Stream call that no Store served fails the task, so that the task runs
-            # again, even when the Workflow's failure types include its error.
-            if self._streams.task_error:
-                activation_err = self._streams.task_error
             # We want some errors during activation, like those that can happen
             # during payload conversion, to be able to fail the workflow not the
             # task
-            elif self.workflow_is_failure_exception(err):
+            if self.workflow_is_failure_exception(err):
                 try:
                     self._set_workflow_failure(err)
                 except Exception as inner_err:
@@ -3458,7 +3455,7 @@ class _WorkflowOutboundImpl(
         self, input: StartNexusOperationInput[Any, OutputT]
     ) -> temporalio.workflow.NexusOperationHandle[OutputT]:
         if input.service == _STREAM_SERVICE.name:
-            return self._instance._streams.start(input)
+            return await self._instance._streams.start(input)
         return await self._instance._outbound_start_nexus_operation(input)
 
     def start_local_activity(
@@ -4091,7 +4088,6 @@ def _encode_search_attributes(
 class _WorkflowExternFunctions(TypedDict):
     __temporal_get_metric_meter: Callable[[], temporalio.common.MetricMeter]
     __temporal_assert_local_activity_valid: Callable[[str], None]
-    __temporal_stream_config: Callable[[], temporalio.streams.StreamConfig | None]
 
 
 class _ReplaySafeMetricMeter(temporalio.common.MetricMeter):

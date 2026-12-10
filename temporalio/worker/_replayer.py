@@ -293,7 +293,7 @@ class Replayer:
                 ),
                 should_enforce_versioning_behavior=False,
                 assert_local_activity_valid=lambda a: None,
-                stream_config=lambda: stream_config,
+                stream_config=stream_config,
                 encode_headers=self._config.get(
                     "header_codec_behavior", HeaderCodecBehavior.NO_CODEC
                 )
@@ -375,7 +375,7 @@ class Replayer:
                         (plugin.name(), plugin.version()) for plugin in self.plugins
                     ],
                     storage_drivers=storage_driver_types,
-                    streams=_bridge_streams(lambda: stream_config, None),
+                    streams=_bridge_streams(stream_config, None),
                 ),
             )
             bridge_worker_scope = bridge_worker

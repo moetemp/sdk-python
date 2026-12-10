@@ -447,23 +447,17 @@ def test_a_read_waits_for_a_write_its_timeout_or_expiry(
 
 
 async def test_a_dropped_store_call_never_reaches_the_store() -> None:
-    asked: list[str] = []
-
-    def store() -> temporalio.testing.MemoryStreamStore:
-        asked.append("store")
-        return temporalio.testing.MemoryStreamStore()
+    store = FaultStore()
 
     def on_task(_task: asyncio.Task[Any]) -> None:
         raise asyncio.CancelledError
 
-    request = temporalio.api.streamservice.v1.DescribeStreamRequest(
-        stream_id=_S
-    ).SerializeToString()
+    request = _client_append().SerializeToString()
     with pytest.raises(asyncio.CancelledError):
-        await temporalio.client._stream_store._StoreCaller(store).call(
-            "DescribeStream", request, None, on_task
+        await temporalio.client._stream_store._StoreCaller(store).append_records(
+            request, "id", on_task
         )
-    assert not asked
+    assert not store.calls
 
 
 async def test_a_store_call_of_workflow_code_has_no_rpc_metadata() -> None:
@@ -473,8 +467,7 @@ async def test_a_store_call_of_workflow_code_has_no_rpc_metadata() -> None:
         request_id="",
         context=_CALL,
     )
-    request = temporalio.api.streamservice.v1.DescribeStreamRequest(stream_id=_S)
-    await temporalio.client._stream_store._StoreCaller(lambda: store).call(
-        "DescribeStream", request.SerializeToString(), None, lambda _task: None
+    await temporalio.client._stream_store._StoreCaller(store).append_records(
+        _client_append().SerializeToString(), "id", lambda _task: None
     )
     assert store.contexts == [temporalio.streams.StreamStoreCallContext()]

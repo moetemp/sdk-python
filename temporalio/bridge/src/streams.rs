@@ -81,6 +81,7 @@ impl Drop for CallGuard<'_> {
 impl PythonStore {
     async fn call<Request, Response, R>(
         &self,
+        method: &'static str,
         operation: &'static str,
         request: &Request,
         request_id: Option<&str>,
@@ -105,8 +106,11 @@ impl PythonStore {
                 state: state.clone(),
             };
             let request = PyBytes::new(py, &request.encode_to_vec());
-            let arguments = (operation, request, request_id, on_task);
-            let coroutine = (self.caller.bind(py)).call_method1("call", arguments)?;
+            let caller = self.caller.bind(py);
+            let coroutine = match request_id {
+                Some(request_id) => caller.call_method1(method, (request, request_id, on_task))?,
+                None => caller.call_method1(method, (request, on_task))?,
+            };
             pyo3_async_runtimes::into_future_with_locals(task_locals, coroutine)
         });
         let answer = match called {
@@ -166,7 +170,7 @@ impl StreamStore for PythonStore {
         request: &'a CreateStreamRequest,
         request_id: &'a str,
     ) -> BoxFuture<'a, Result<CreateStreamResponse, CreateError>> {
-        Box::pin(self.call("CreateStream", request, Some(request_id)))
+        Box::pin(self.call("create_stream", "CreateStream", request, Some(request_id)))
     }
 
     fn append_records<'a>(
@@ -174,21 +178,21 @@ impl StreamStore for PythonStore {
         request: &'a AppendRecordsRequest,
         request_id: &'a str,
     ) -> BoxFuture<'a, Result<AppendRecordsResponse, AppendError>> {
-        Box::pin(self.call("AppendRecords", request, Some(request_id)))
+        Box::pin(self.call("append_records", "AppendRecords", request, Some(request_id)))
     }
 
     fn read_records<'a>(
         &'a self,
         request: &'a ReadRecordsRequest,
     ) -> BoxFuture<'a, Result<ReadRecordsResponse, ReadError>> {
-        Box::pin(self.call("ReadRecords", request, None))
+        Box::pin(self.call("read_records", "ReadRecords", request, None))
     }
 
     fn describe_stream<'a>(
         &'a self,
         request: &'a DescribeStreamRequest,
     ) -> BoxFuture<'a, Result<DescribeStreamResponse, DescribeError>> {
-        Box::pin(self.call("DescribeStream", request, None))
+        Box::pin(self.call("describe_stream", "DescribeStream", request, None))
     }
 }
 

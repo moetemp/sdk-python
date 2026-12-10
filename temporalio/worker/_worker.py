@@ -45,7 +45,7 @@ from ._workflow_instance import (
     UnsandboxedWorkflowRunner,
     WorkflowRunner,
 )
-from ._workflow_streams import _bridge_streams, _check_stream_swap, _stream_store_call
+from ._workflow_streams import _bridge_streams, _store_call_activity
 from .workflow_sandbox import SandboxedWorkflowRunner
 
 logger = logging.getLogger(__name__)
@@ -519,8 +519,9 @@ class Worker:
             or temporalio.runtime.Runtime.default()
         )
         activities = list(config.get("activities") or [])
-        if client_config["stream_config"] and config.get("workflows"):
-            activities.append(_stream_store_call)
+        stream_config = client_config["stream_config"]
+        if stream_config and config.get("workflows"):
+            activities.append(_store_call_activity(stream_config))
         if activities:
             _warn_if_activity_executor_max_workers_is_inconsistent(config)
             self._activity_worker = _ActivityWorker(
@@ -597,7 +598,7 @@ class Worker:
                 disable_safe_eviction=config["disable_safe_workflow_eviction"],  # type: ignore[reportTypedDictNotRequiredAccess]
                 should_enforce_versioning_behavior=should_enforce_versioning_behavior,
                 assert_local_activity_valid=check_activity,
-                stream_config=lambda: self.client._config["stream_config"],
+                stream_config=stream_config,
                 encode_headers=client_config["header_codec_behavior"]
                 != HeaderCodecBehavior.NO_CODEC,
                 max_workflow_task_external_storage_concurrency=max_workflow_task_external_storage_concurrency,
@@ -740,8 +741,7 @@ class Worker:
                     "disable_payload_error_limit", False
                 ),
                 streams=_bridge_streams(
-                    lambda: self.client._config["stream_config"],
-                    config.get("stream_read_time"),
+                    stream_config, config.get("stream_read_time")
                 ),
                 stream_replay_as_workflow_fail=self._workflow_worker is not None
                 and self._workflow_worker.stream_replay_as_workflow_fail(),
@@ -792,9 +792,6 @@ class Worker:
             raise ValueError(
                 "New client is not on the same runtime as the existing client"
             )
-        _check_stream_swap(
-            self.client._config["stream_config"], value._config["stream_config"]
-        )
         assert bridge_client._bridge_client
         self._bridge_worker.replace_client(bridge_client._bridge_client)
         self._config["client"] = value
