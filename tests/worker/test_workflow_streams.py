@@ -329,6 +329,9 @@ class _ScriptWorkflow:
             if call.operation == "append":
                 appended = await stream.append(*call.bodies)
                 call.outcome = (appended.first_offset, appended.last_offset)
+            elif call.operation == "read":
+                page = await stream.read_page()
+                call.outcome = [record.body for record in page.records]
             else:
                 described = await stream.describe()
                 call.outcome = described.last_offset
@@ -613,7 +616,7 @@ class _OneCallWorkflow:
     ]
     + [
         (op, failure)
-        for op in ("create", "append", "describe")
+        for op in ("create", "append", "describe", "read")
         for failure in ("selector", "selector failure", "no config")
     ],
 )
@@ -936,6 +939,34 @@ def _read_result(seq: int, *records: tuple[int, Any]) -> WorkflowActivationJob:
             ),
         )
     )
+
+
+@workflow.defn
+class _BadReadWorkflow:
+    @workflow.run
+    async def run(self) -> str:
+        stream = temporalio.streams.workflow.get_stream(ModelRef[int](id="s"))
+        offset: Any = "not bytes"
+        try:
+            await stream.read_page(after_offset=offset)
+        except TypeError:
+            return "refused"
+        return "read"
+
+
+async def test_a_read_with_a_bad_argument_adds_no_command() -> None:
+    instance = _new_instance(
+        _BadReadWorkflow, temporalio.streams.StreamConfig([MemoryStreamStore()])
+    )
+    completion = await _activate(
+        instance, WorkflowActivationJob(initialize_workflow=InitializeWorkflow())
+    )
+    [command] = completion.successful.commands
+    payload = command.complete_workflow_execution.result
+    assert temporalio.converter.PayloadConverter.default.from_payload(payload) == (
+        "refused"
+    )
+    assert not instance._streams._reads
 
 
 @pytest.mark.parametrize("flags", _READ_FLAGS)

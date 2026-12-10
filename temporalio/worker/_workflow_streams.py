@@ -42,6 +42,7 @@ import temporalio.api.sdk.v1 as sdk
 import temporalio.api.stream.v1
 import temporalio.api.streamservice.v1 as proto
 import temporalio.bridge.proto.workflow_activation
+import temporalio.bridge.proto.workflow_commands
 import temporalio.bridge.streams
 import temporalio.common
 import temporalio.exceptions
@@ -164,15 +165,17 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
             )
         instance = self._instance
         store = self._store(request.stream_ref)
-        seq = instance._next_seq("stream_read")
-        read = instance._add_command().read_stream
-        read.seq = seq
-        read.stream.id, read.stream.store = request.stream_ref.id, store.name()
-        read.after_offset = request.after_offset or b""
-        read.max_records = request.max_records or 0
-        read.max_bytes = request.max_bytes or 0
+        # A bad argument raises here, before the completion gets the command.
+        read = temporalio.bridge.proto.workflow_commands.ReadStream(
+            stream=sdk.StreamRef(id=request.stream_ref.id, store=store.name()),
+            after_offset=request.after_offset or b"",
+            max_records=request.max_records or 0,
+            max_bytes=request.max_bytes or 0,
+        )
         if request.wait is not None:
             read.wait.FromTimedelta(request.wait)
+        read.seq = seq = instance._next_seq("stream_read")
+        instance._add_command().read_stream.CopyFrom(read)
         waiter = instance.create_future()
         self._reads[seq] = _Read(waiter, page_type)
         return await _wait(waiter)
@@ -237,8 +240,8 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
             read.waiter.set_exception(self._error(job.failed))
             return
         page = proto.ReadRecordsResponse(records=job.page.records)
-        # Convert in the activation, so a body that doesn't fit its type fails the task
-        # before Workflow code goes on.
+        # Convert in the activation, so a body that doesn't fit its type fails the
+        # activation before Workflow code goes on.
         read.waiter.set_result(
             _model_from_proto(
                 page,

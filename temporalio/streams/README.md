@@ -130,8 +130,8 @@ already made when only its answer got lost.
 
 - Appends are at-least-once. A Workflow Task retry can write its batch again, as a
   later attempt of the same Producer.
-- Core fails the Workflow Task for a Store outage during an append, so the task runs
-  again. Workflow code never gets that error.
+- Core fails the Workflow Task for a Store outage during an append or a read, so the
+  task runs again. Workflow code never gets that error.
 - A Store outage during a create or a describe raises a `RuntimeError`, and a call
   with no Store to go to raises a `ValueError`. Like any other error of Workflow code,
   they fail the Workflow Task unless Workflow code catches them or the Workflow's
@@ -159,4 +159,5 @@ Records from the Store again and checks them against the digest. Keep Records fo
 Workflow's life and for any later replay, query or reset. Values in Workflow state
 don't remove this need, because the replay reads the Store all the same.
 
-A body that doesn't match the declared type fails the Workflow Task.
+A body that doesn't match the declared type fails the Workflow Task, unless the
+Workflow's failure exception types include the error.
