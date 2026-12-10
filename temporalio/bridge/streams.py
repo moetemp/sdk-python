@@ -10,23 +10,37 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+OnTask = Callable[[asyncio.Task[Any]], None]
+"""Takes the asyncio task of a Store call, so that SDK Core can cancel the call. It
+raises :py:class:`asyncio.CancelledError` if Core already dropped the call."""
+
 
 class StoreCaller(Protocol):
-    """What SDK Core calls to reach a Stream Store that is a Python object."""
+    """What SDK Core calls to reach a Stream Store that is a Python object.
 
-    async def call(
-        self,
-        operation: str,
-        request: bytes,
-        request_id: str | None,
-        on_task: Callable[[asyncio.Task[Any]], None],
+    Each method takes the encoded request of the Store method with its name, and
+    returns the encoded response. It gives ``on_task`` its task before any Store work
+    starts.
+    """
+
+    async def create_stream(
+        self, request: bytes, request_id: str, on_task: OnTask
     ) -> bytes:
-        """Call the Store for a Stream operation with its encoded request, and
-        return its encoded response.
+        """Call the Store's ``create_stream``."""
+        ...
 
-        ``request_id`` is the request id of a create or an append. A read or a
-        describe writes nothing, so it gets ``None``.
-        """
+    async def append_records(
+        self, request: bytes, request_id: str, on_task: OnTask
+    ) -> bytes:
+        """Call the Store's ``append_records``."""
+        ...
+
+    async def read_records(self, request: bytes, on_task: OnTask) -> bytes:
+        """Call the Store's ``read_records``."""
+        ...
+
+    async def describe_stream(self, request: bytes, on_task: OnTask) -> bytes:
+        """Call the Store's ``describe_stream``."""
         ...
 
 

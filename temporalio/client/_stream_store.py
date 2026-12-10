@@ -19,6 +19,7 @@ import google.protobuf.message
 import nexusrpc
 
 import temporalio.api.sdk.v1 as sdk
+import temporalio.bridge.streams
 
 # Worker modules import this module, so pydoctor can read it before the client package.
 # A `from` import of a sibling here would then lose the package's re-exports.
@@ -319,7 +320,7 @@ async def _call_method(
     return response
 
 
-def _create_request(  # pyright: ignore[reportUnusedFunction]
+def _create_request(
     request: models.CreateStreamRequest[Any],
 ) -> CreateStreamRequest:
     """Return the checked Store request of a create."""
@@ -427,14 +428,22 @@ async def _read_records(
     return response
 
 
+def _describe_request(
+    request: models.DescribeStreamRequest[Any],
+) -> DescribeStreamRequest:
+    """Return the checked Store request of a describe."""
+    describe = DescribeStreamRequest(stream_id=request.stream_ref.id)
+    _check_stream_id(describe.stream_id)
+    return describe
+
+
 async def _describe_stream(
     store: temporalio.streams.StreamStore,
     request: models.DescribeStreamRequest[Any],
     context: temporalio.streams.StreamStoreCallContext,
     timeout: timedelta | None,
 ) -> DescribeStreamResponse:
-    describe = DescribeStreamRequest(stream_id=request.stream_ref.id)
-    _check_stream_id(describe.stream_id)
+    describe = _describe_request(request)
     return await _call_method(
         store,
         "DescribeStream",
@@ -565,61 +574,6 @@ async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
     return handle
 
 
-async def _call_operation(
-    store: temporalio.streams.StreamStore,
-    operation: str,
-    request: bytes,
-    request_id: str | None,
-) -> google.protobuf.message.Message:
-    """Call the Store method of ``operation`` with its encoded request.
-
-    Core names the operation of each Store call that it makes for Workflow code, and
-    so does the Local Activity of a Workflow create or describe.
-    """
-    context = temporalio.streams.StreamStoreCallContext()
-    if operation == "CreateStream":
-        assert request_id is not None
-        create = CreateStreamRequest.FromString(request)
-        return await _call_method(
-            store,
-            operation,
-            lambda: store.create_stream(create, request_id=request_id, context=context),
-            CreateStreamResponse,
-            None,
-        )
-    if operation == "AppendRecords":
-        assert request_id is not None
-        append = AppendRecordsRequest.FromString(request)
-        return await _call_method(
-            store,
-            operation,
-            lambda: store.append_records(
-                append, request_id=request_id, context=context
-            ),
-            AppendRecordsResponse,
-            None,
-        )
-    if operation == "ReadRecords":
-        read = ReadRecordsRequest.FromString(request)
-        return await _call_method(
-            store,
-            operation,
-            lambda: store.read_records(read, context=context),
-            ReadRecordsResponse,
-            None,
-        )
-    if operation == "DescribeStream":
-        describe = DescribeStreamRequest.FromString(request)
-        return await _call_method(
-            store,
-            operation,
-            lambda: store.describe_stream(describe, context=context),
-            DescribeStreamResponse,
-            None,
-        )
-    raise ValueError(f"{operation} is not an operation of a Stream Store")
-
-
 class _StoreCaller:  # pyright: ignore[reportUnusedClass]
     """Run Core's calls of a Python Store on the Worker's event loop, where Core can
     cancel them.
@@ -628,25 +582,77 @@ class _StoreCaller:  # pyright: ignore[reportUnusedClass]
     def __init__(self, store: temporalio.streams.StreamStore) -> None:
         self._store = store
 
-    async def call(
-        self,
-        operation: str,
-        request: bytes,
-        request_id: str | None,
-        on_task: Callable[[asyncio.Task[Any]], None],
+    async def create_stream(
+        self, request: bytes, request_id: str, on_task: temporalio.bridge.streams.OnTask
     ) -> bytes:
-        """Give Core the Python task before any Store work starts, so Core can cancel
-        it.
+        create = CreateStreamRequest.FromString(request)
+        return await self._call(
+            on_task,
+            "CreateStream",
+            lambda: self._store.create_stream(
+                create,
+                request_id=request_id,
+                context=temporalio.streams.StreamStoreCallContext(),
+            ),
+            CreateStreamResponse,
+        )
 
-        ``on_task`` raises :py:class:`asyncio.CancelledError` if Core already
-        dropped the call.
-        """
+    async def append_records(
+        self, request: bytes, request_id: str, on_task: temporalio.bridge.streams.OnTask
+    ) -> bytes:
+        append = AppendRecordsRequest.FromString(request)
+        return await self._call(
+            on_task,
+            "AppendRecords",
+            lambda: self._store.append_records(
+                append,
+                request_id=request_id,
+                context=temporalio.streams.StreamStoreCallContext(),
+            ),
+            AppendRecordsResponse,
+        )
+
+    async def read_records(
+        self, request: bytes, on_task: temporalio.bridge.streams.OnTask
+    ) -> bytes:
+        read = ReadRecordsRequest.FromString(request)
+        return await self._call(
+            on_task,
+            "ReadRecords",
+            lambda: self._store.read_records(
+                read, context=temporalio.streams.StreamStoreCallContext()
+            ),
+            ReadRecordsResponse,
+        )
+
+    async def describe_stream(
+        self, request: bytes, on_task: temporalio.bridge.streams.OnTask
+    ) -> bytes:
+        describe = DescribeStreamRequest.FromString(request)
+        return await self._call(
+            on_task,
+            "DescribeStream",
+            lambda: self._store.describe_stream(
+                describe, context=temporalio.streams.StreamStoreCallContext()
+            ),
+            DescribeStreamResponse,
+        )
+
+    async def _call(
+        self,
+        on_task: temporalio.bridge.streams.OnTask,
+        operation: str,
+        call: Callable[[], Awaitable[object]],
+        response_type: type[google.protobuf.message.Message],
+    ) -> bytes:
+        # Core gets the Python task before any Store work starts, so that it can
+        # cancel the call.
         task = asyncio.current_task()
         assert task
         on_task(task)
         try:
-            response = await _call_operation(
-                self._store, operation, request, request_id
+            response = await _call_method(
+                self._store, operation, call, response_type, None
             )
         except StreamError as err:
             unavailable = StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE

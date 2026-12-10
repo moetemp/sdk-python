@@ -41,9 +41,9 @@ import temporalio.workflow
 from temporalio.api.enums.v1 import StreamErrorReason
 from temporalio.bridge.proto.workflow_activation import StreamAppended
 from temporalio.client._stream_store import (
-    _call_operation,
-    _check_stream_id,
+    _call_method,
     _create_request,
+    _describe_request,
     _model_from_proto,
     _model_to_proto,
     _StoreCaller,
@@ -154,9 +154,9 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
         self, request: models.DescribeStreamRequest[Any]
     ) -> proto.DescribeStreamResponse:
         store = self._store(request.stream_ref)
-        describe = proto.DescribeStreamRequest(stream_id=request.stream_ref.id)
-        _check_stream_id(describe.stream_id)
-        answer = await self._call_store(store, "DescribeStream", describe, None)
+        answer = await self._call_store(
+            store, "DescribeStream", _describe_request(request), None
+        )
         return proto.DescribeStreamResponse.FromString(answer)
 
     def _store(self, ref: models.StreamRef[Any]) -> temporalio.streams.StreamStore:
@@ -293,7 +293,7 @@ def _store_call_activity(  # pyright: ignore[reportUnusedFunction]
 
     @temporalio.activity.defn(name=_STORE_CALL_ACTIVITY)
     async def stream_store_call(
-        operation: str, store: str, request: bytes, request_id: str | None
+        operation: str, store_name: str, request: bytes, request_id: str | None
     ) -> bytes:
         info = temporalio.activity.info()
         if not info.is_local or operation not in ("CreateStream", "DescribeStream"):
@@ -302,18 +302,33 @@ def _store_call_activity(  # pyright: ignore[reportUnusedFunction]
                 "a create or a describe of a Stream as a Local Activity",
                 non_retryable=True,
             )
-        response = await _call_operation(
-            stream_config._store(store), operation, request, request_id
-        )
-        # The create result has the ref with the selected Store's name, so a replay
-        # keeps the same ref.
-        if isinstance(response, proto.CreateStreamResponse):
-            stream_id = proto.CreateStreamRequest.FromString(request).stream_id
-            response = sdk.CreateStreamResponse(
-                stream_ref=sdk.StreamRef(id=stream_id, store=store),
-                created=response.created,
+        store = stream_config._store(store_name)
+        context = temporalio.streams.StreamStoreCallContext()
+        if operation == "DescribeStream":
+            describe = proto.DescribeStreamRequest.FromString(request)
+            described = await _call_method(
+                store,
+                operation,
+                lambda: store.describe_stream(describe, context=context),
+                proto.DescribeStreamResponse,
+                None,
             )
-        return response.SerializeToString()
+            return described.SerializeToString()
+        assert request_id is not None
+        create = proto.CreateStreamRequest.FromString(request)
+        created = await _call_method(
+            store,
+            operation,
+            lambda: store.create_stream(create, request_id=request_id, context=context),
+            proto.CreateStreamResponse,
+            None,
+        )
+        # The result has the ref with the selected Store's name, so a replay keeps
+        # the same ref.
+        return sdk.CreateStreamResponse(
+            stream_ref=sdk.StreamRef(id=create.stream_id, store=store_name),
+            created=created.created,
+        ).SerializeToString()
 
     return stream_store_call
 
