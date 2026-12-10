@@ -129,12 +129,13 @@ def _new_instance(
                 workflow_type=defn.name or "",
             ),
             randomness_seed=1,
-            extern_functions={"__temporal_stream_config": lambda: stream_config},
+            extern_functions={},
             disable_eager_activity_execution=False,
             worker_level_failure_exception_types=failure_exception_types,
             patch_activation_callback=None,
             last_completion_result=temporalio.api.common.v1.Payloads(),
             last_failure=None,
+            stream_config=stream_config,
         )
     )
     assert isinstance(instance, _WorkflowInstanceImpl)

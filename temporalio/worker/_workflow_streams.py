@@ -20,9 +20,8 @@ keep that Store.
 from __future__ import annotations
 
 import asyncio
-import functools
-from collections.abc import Callable, Generator
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from collections.abc import Generator
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import google.protobuf.json_format
 import google.protobuf.message
@@ -68,8 +67,13 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
     them.
     """
 
-    def __init__(self, instance: _WorkflowInstanceImpl) -> None:
+    def __init__(
+        self,
+        instance: _WorkflowInstanceImpl,
+        stream_config: temporalio.streams.StreamConfig | None,
+    ) -> None:
         self._instance = instance
+        self._stream_config = stream_config
         self._appends: dict[int, asyncio.Future[StreamAppended]] = {}
 
     async def start(
@@ -156,13 +160,12 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
         return proto.DescribeStreamResponse.FromString(answer)
 
     def _store(self, ref: models.StreamRef[Any]) -> temporalio.streams.StreamStore:
-        config = self._stream_config()
-        if config is None:
+        if self._stream_config is None:
             raise ValueError(
                 "Worker or Replayer has no stream_config, which every Stream call "
                 "requires, also in a replay."
             )
-        return config._store_for(ref, self._instance._info.namespace)
+        return self._stream_config._store_for(ref, self._instance._info.namespace)
 
     def resolve_append(
         self, job: temporalio.bridge.proto.workflow_activation.ResolveStreamAppend
@@ -239,13 +242,6 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
                     f"call: {err.__cause__ or err}"
                 ) from err
             raise error from err
-
-    def _stream_config(self) -> temporalio.streams.StreamConfig | None:
-        functions = self._instance._extern_functions
-        return cast(
-            Callable[[], temporalio.streams.StreamConfig | None],
-            functions["__temporal_stream_config"],
-        )()
 
 
 async def _wait(result: asyncio.Future[_T]) -> _T:
@@ -345,75 +341,23 @@ def _stream_error_from_failure(
     return None
 
 
-def _for_core(
-    stream_config: temporalio.streams.StreamConfig | None,
-) -> tuple[
-    set[str],
-    tuple[int, int, int] | None,
-    temporalio.streams._store._SettingsForCore | None,
-]:
-    if stream_config is None:
-        return set(), None, None
-    return (
-        {store.name() for store in stream_config.stores},
-        stream_config._limits(),
-        stream_config._settings_for_core(),
-    )
-
-
 def _bridge_streams(  # pyright: ignore[reportUnusedFunction]
-    stream_config: Callable[[], temporalio.streams.StreamConfig | None],
+    stream_config: temporalio.streams.StreamConfig | None,
 ) -> temporalio.bridge.streams.WorkerStreams:
-    """Give Core a caller for each Store. A caller finds its Store at each call, so
-    a Worker's new client takes effect for later calls.
+    """Give Core the limits, the Store settings and a caller for each Store of the
+    Stream config.
     """
-
-    def store(name: str) -> temporalio.streams.StreamStore:
-        current = stream_config()
-        assert current
-        return current._store(name)
-
-    names, limits, settings = _for_core(stream_config())
-    default_settings, store_settings = settings or (None, ())
+    if stream_config is None:
+        return temporalio.bridge.streams.WorkerStreams(
+            limits=None, settings=None, store_settings=[], stores=[]
+        )
+    default_settings, store_settings = stream_config._settings_for_core()
     return temporalio.bridge.streams.WorkerStreams(
-        limits=limits,
+        limits=stream_config._limits(),
         settings=default_settings,
         store_settings=list(store_settings),
         stores=[
-            (name, _StoreCaller(functools.partial(store, name)))
-            for name in sorted(names)
+            (store.name(), _StoreCaller(store))
+            for store in sorted(stream_config.stores, key=lambda store: store.name())
         ],
     )
-
-
-def _check_stream_swap(  # pyright: ignore[reportUnusedFunction]
-    existing: temporalio.streams.StreamConfig | None,
-    new: temporalio.streams.StreamConfig | None,
-) -> None:
-    names, limits, _ = _for_core(existing)
-    new_names, new_limits, _ = _for_core(new)
-    if new_names != names:
-        raise ValueError(
-            "New client does not have the Stream Stores of the existing client"
-        )
-    if new_limits != limits:
-        raise ValueError(
-            "New client does not have the Stream limits of the existing client"
-        )
-    if _store_settings(existing, names) != _store_settings(new, names):
-        raise ValueError(
-            "New client does not have the Stream Store settings of the existing client"
-        )
-
-
-def _store_settings(
-    stream_config: temporalio.streams.StreamConfig | None, names: set[str]
-) -> dict[str, temporalio.streams._store._SettingsMillis]:
-    """Return the settings that Core uses for each Store, by Store name."""
-    if stream_config is None:
-        return {}
-    default = stream_config.default_store_settings
-    return {
-        name: stream_config.store_settings.get(name, default)._millis()
-        for name in names
-    }

@@ -399,45 +399,21 @@ def _calls(store: FaultStore) -> list[tuple[str, str]]:
 # client. So this test needs the local server, as `test_workflow_replace_worker_client`
 # and `test_nexus_client_updates_when_worker_client_changes` do.
 @pytest.mark.requires_local_server
-async def test_a_worker_uses_the_stream_config_of_its_new_client(
+async def test_workflow_code_keeps_the_stream_config_of_the_workers_first_client(
     client: Client,
 ) -> None:
     for cached in (True, False):
         with failure_note(f"cached {cached}"):
-            first, second = FaultStore("first"), FaultStore("second")
-            # The new client has other Store objects, with the Streams of the first ones.
-            new_first, new_second = FaultStore("first"), FaultStore("second")
-            new_first.memory = first.memory
-            selects: list[tuple[str, str | None]] = []
-
-            def pick_first(context: Any) -> FaultStore:
-                selects.append((context.id, context.namespace))
-                return first
-
-            before = stream_client(client, first, second, store_selector=pick_first)
-            after = stream_client(
-                client, new_first, new_second, store_selector=lambda _: new_second
-            )
-            await after.create_stream(id="shared", body_type=int)
+            first, other = FaultStore("first"), FaultStore("other")
+            before, after = stream_client(client, first), stream_client(client, other)
+            for each in (before, after):
+                await each.create_stream(id="shared", body_type=int)
 
             async def swap(handle: Any, worker: Worker) -> None:
                 async def created() -> None:
-                    assert first.requests
+                    assert ("CreateStreamRequest", "own") in _calls(first)
 
                 await assert_eventually(created)
-                # A client with other Store names or other limits is refused.
-                for other in (
-                    stream_client(client, FaultStore("third")),
-                    stream_client(
-                        client,
-                        first,
-                        second,
-                        store_selector=pick_first,
-                        max_batch_records=1,
-                    ),
-                ):
-                    with pytest.raises(ValueError):
-                        worker.client = other
                 worker.client = after
                 await handle.signal(_SwapWorkflow.swapped)
 
@@ -448,21 +424,19 @@ async def test_a_worker_uses_the_stream_config_of_its_new_client(
                 cached=cached,
                 during=swap,
             )
-            # The created Stream stays on its Store. A ref with no Store name goes to the
-            # Store that the new selector picks, in Workflow code as in an Activity.
             assert (await run(before, options)).result == "first"
-            assert _calls(first) == [("CreateStreamRequest", "own")]
-            # After the swap, Core calls the Store objects of the new client.
-            assert _calls(new_first) == [("AppendRecordsRequest", "own")]
-            assert _calls(new_second) == [
+            # After the swap, the appends of Workflow code still go to the Store of the
+            # first client. The Activity calls through the Worker's new client.
+            assert _calls(first) == [
                 ("CreateStreamRequest", "shared"),
-                ("AppendRecordsRequest", "shared"),
+                ("CreateStreamRequest", "own"),
+                ("AppendRecordsRequest", "own"),
                 ("AppendRecordsRequest", "shared"),
             ]
-            assert not second.requests
-            # The selector of the Workflow's create got the Stream id and the namespace of
-            # the Worker.
-            assert selects == [("own", client.namespace)]
+            assert _calls(other) == [
+                ("CreateStreamRequest", "shared"),
+                ("AppendRecordsRequest", "shared"),
+            ]
 
 
 @workflow.defn

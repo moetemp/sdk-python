@@ -625,10 +625,7 @@ class _StoreCaller:  # pyright: ignore[reportUnusedClass]
     cancel them.
     """
 
-    def __init__(self, store: Callable[[], temporalio.streams.StreamStore]) -> None:
-        """``store`` returns the Store at each call, so a Worker's new client takes
-        effect.
-        """
+    def __init__(self, store: temporalio.streams.StreamStore) -> None:
         self._store = store
 
     async def call(
@@ -649,7 +646,7 @@ class _StoreCaller:  # pyright: ignore[reportUnusedClass]
         on_task(task)
         try:
             response = await _call_operation(
-                self._store(), operation, request, request_id
+                self._store, operation, request, request_id
             )
         except StreamError as err:
             unavailable = StreamErrorReason.STREAM_ERROR_REASON_STORE_UNAVAILABLE

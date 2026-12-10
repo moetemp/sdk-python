@@ -45,7 +45,7 @@ from ._workflow_instance import (
     UnsandboxedWorkflowRunner,
     WorkflowRunner,
 )
-from ._workflow_streams import _bridge_streams, _check_stream_swap, _stream_store_call
+from ._workflow_streams import _bridge_streams, _stream_store_call
 from .workflow_sandbox import SandboxedWorkflowRunner
 
 logger = logging.getLogger(__name__)
@@ -578,7 +578,7 @@ class Worker:
                 disable_safe_eviction=config["disable_safe_workflow_eviction"],  # type: ignore[reportTypedDictNotRequiredAccess]
                 should_enforce_versioning_behavior=should_enforce_versioning_behavior,
                 assert_local_activity_valid=check_activity,
-                stream_config=lambda: self.client._config["stream_config"],
+                stream_config=client_config["stream_config"],
                 encode_headers=client_config["header_codec_behavior"]
                 != HeaderCodecBehavior.NO_CODEC,
                 max_workflow_task_external_storage_concurrency=max_workflow_task_external_storage_concurrency,
@@ -720,9 +720,7 @@ class Worker:
                 disable_payload_error_limit=config.get(
                     "disable_payload_error_limit", False
                 ),
-                streams=_bridge_streams(
-                    lambda: self.client._config["stream_config"],
-                ),
+                streams=_bridge_streams(client_config["stream_config"]),
             ),
         )
 
@@ -765,9 +763,6 @@ class Worker:
             raise ValueError(
                 "New client is not on the same runtime as the existing client"
             )
-        _check_stream_swap(
-            self.client._config["stream_config"], value._config["stream_config"]
-        )
         assert bridge_client._bridge_client
         self._bridge_worker.replace_client(bridge_client._bridge_client)
         self._config["client"] = value

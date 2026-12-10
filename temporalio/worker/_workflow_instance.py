@@ -198,6 +198,8 @@ class WorkflowInstanceDetails:
         temporalio.converter.NexusSerializationContext | None
     ) = None
     """Serialization context of the Nexus operation handler that started the workflow, if any."""
+    stream_config: temporalio.streams.StreamConfig | None = None
+    """Stream Stores for the Stream calls of the workflow, if any."""
 
 
 class WorkflowInstance(ABC):
@@ -361,7 +363,7 @@ class _WorkflowInstanceImpl(  # type: ignore[reportImplicitAbstractClass]
         self._pending_nexus_operations: dict[int, _NexusOperationHandle] = {}
         self._pending_external_signals: dict[int, tuple[asyncio.Future, str]] = {}
         self._pending_external_cancels: dict[int, tuple[asyncio.Future, str]] = {}
-        self._streams = _WorkflowStreams(self)
+        self._streams = _WorkflowStreams(self, det.stream_config)
         # Keyed by type
         self._curr_seqs: dict[str, int] = {}
         # TODO(cretz): Any concerns about not sharing this? Maybe the types I
@@ -4084,7 +4086,6 @@ def _encode_search_attributes(
 class _WorkflowExternFunctions(TypedDict):
     __temporal_get_metric_meter: Callable[[], temporalio.common.MetricMeter]
     __temporal_assert_local_activity_valid: Callable[[str], None]
-    __temporal_stream_config: Callable[[], temporalio.streams.StreamConfig | None]
 
 
 class _ReplaySafeMetricMeter(temporalio.common.MetricMeter):
