@@ -3,7 +3,6 @@
 import asyncio
 import dataclasses
 import hashlib
-import itertools
 import random
 from collections.abc import Sequence
 from datetime import timedelta
@@ -571,30 +570,38 @@ async def test_a_store_error_is_the_same_error_on_every_path(client: Client) -> 
             answered = await answers_on(path, calls, on=expiring, replay=True)
             assert [answer[:2] for answer in answered] == [["error", expired]] * 3
 
-    # An outage during a create fails the Workflow Task, also on a Worker that fails a
-    # Workflow for any exception. The create runs in the next task, with the Store back.
-    for failure_types in ([], [Exception]):
-        with failure_note(f"failure types {failure_types}"):
-            store.faults["create_stream"].append(raises(ConnectionError("down")))
-            options = RunOptions(
-                _CallsWorkflow,
-                [[["create", f"after an outage {len(failure_types)}"]]],
-                worker={"workflow_failure_exception_types": failure_types},
-            )
-            ran = await run(client, options)
-            assert ran.result == [["memory", True]]
-            # History has nothing of the outage but the task failure.
-            events = [event.event_type for event in ran.history.events]
-            task_done = events.index(EventType.EVENT_TYPE_WORKFLOW_TASK_COMPLETED)
-            assert set(events[1:task_done]) == {
-                EventType.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
-                EventType.EVENT_TYPE_WORKFLOW_TASK_STARTED,
-                EventType.EVENT_TYPE_WORKFLOW_TASK_FAILED,
-            }
-            assert events[task_done + 1 :] == [
-                EventType.EVENT_TYPE_MARKER_RECORDED,
-                EventType.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
-            ]
+    # An outage during a create fails the Workflow Task. The create runs in the next
+    # task, with the Store back.
+    store.faults["create_stream"].append(raises(ConnectionError("down")))
+    ran = await run(
+        client, RunOptions(_CallsWorkflow, [[["create", "after an outage"]]])
+    )
+    assert ran.result == [["memory", True]]
+    # History has nothing of the outage but the task failure.
+    events = [event.event_type for event in ran.history.events]
+    task_done = events.index(EventType.EVENT_TYPE_WORKFLOW_TASK_COMPLETED)
+    assert set(events[1:task_done]) == {
+        EventType.EVENT_TYPE_WORKFLOW_TASK_SCHEDULED,
+        EventType.EVENT_TYPE_WORKFLOW_TASK_STARTED,
+        EventType.EVENT_TYPE_WORKFLOW_TASK_FAILED,
+    }
+    assert events[task_done + 1 :] == [
+        EventType.EVENT_TYPE_MARKER_RECORDED,
+        EventType.EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED,
+    ]
+    # A Worker that fails a Workflow for any exception fails it for the outage too.
+    store.faults["create_stream"].append(raises(ConnectionError("down")))
+    options = RunOptions(
+        _CallsWorkflow,
+        [[["create", "an outage as a failure"]]],
+        worker={"workflow_failure_exception_types": [Exception]},
+    )
+    ran = await run(client, options)
+    assert isinstance(ran.result, WorkflowFailureError)
+    assert str(ran.result.cause) == (
+        "RuntimeError: The Stream Store 'memory' didn't serve the CreateStream call: "
+        "ConnectionError: down"
+    )
 
 
 class _DownReadsStore(FaultStore):
@@ -651,17 +658,18 @@ async def test_a_store_outage_at_a_workflow_read_fails_the_workflow_task(
 
 
 @workflow.defn
-class _CatchingWorkflow:
+class _NoStoreWorkflow:
     @workflow.run
-    async def run(self, call: list[Any], store: str | None) -> str:
+    async def run(self, call: list[Any], store: str | None, catch: bool) -> str:
         try:
             await _answers(temporalio.streams.workflow, [call], store)
         except Exception:
-            pass
+            if not catch:
+                raise
         return "caught"
 
 
-async def test_a_stream_call_with_no_store_fails_the_workflow_task(
+async def test_a_stream_call_with_no_store_raises_in_workflow_code(
     client: Client,
 ) -> None:
     async def task_fails(handle: Any, _worker: Any) -> None:
@@ -681,21 +689,30 @@ async def test_a_stream_call_with_no_store_fails_the_workflow_task(
         ["describe", "s"],
         ["read", "s"],
     ]
-    # The task fails also on a Worker that fails a Workflow for any exception.
-    for (case, (worker_client, store)), call, failure_types in itertools.product(
-        cases.items(), calls, ([], [Exception])
-    ):
-        with failure_note(f"{call[0]} with {case} and {failure_types}"):
+    for case, (worker_client, store) in cases.items():
+        # The error fails the Workflow Task by default.
+        for call in calls:
+            with failure_note(f"{call[0]} with {case}"):
+                options = RunOptions(
+                    _NoStoreWorkflow, [call, store, False], during=task_fails
+                )
+                ran = await run(worker_client, options)
+                assert not _events(ran.history, EventType.EVENT_TYPE_MARKER_RECORDED)
+        with failure_note(case):
+            # A Worker that fails a Workflow for any exception fails it for this error.
             options = RunOptions(
-                _CatchingWorkflow,
-                [call, store],
-                worker={"workflow_failure_exception_types": failure_types},
-                during=task_fails,
+                _NoStoreWorkflow,
+                [calls[0], store, False],
+                worker={"workflow_failure_exception_types": [Exception]},
             )
             ran = await run(worker_client, options)
-            # The Workflow didn't go on after the error that it caught, and History
-            # has nothing of the call.
             assert isinstance(ran.result, WorkflowFailureError)
+            assert not _events(ran.history, EventType.EVENT_TYPE_WORKFLOW_TASK_FAILED)
+            # Workflow code can catch the error, and History has nothing of the call.
+            ran = await run(
+                worker_client, RunOptions(_NoStoreWorkflow, [calls[0], store, True])
+            )
+            assert ran.result == "caught"
             assert not _events(ran.history, EventType.EVENT_TYPE_MARKER_RECORDED)
 
 

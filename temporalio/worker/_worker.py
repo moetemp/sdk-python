@@ -740,9 +740,7 @@ class Worker:
                 disable_payload_error_limit=config.get(
                     "disable_payload_error_limit", False
                 ),
-                streams=_bridge_streams(
-                    stream_config, config.get("stream_read_time")
-                ),
+                streams=_bridge_streams(stream_config, config.get("stream_read_time")),
                 stream_replay_as_workflow_fail=self._workflow_worker is not None
                 and self._workflow_worker.stream_replay_as_workflow_fail(),
                 stream_replay_as_workflow_fail_for_types=(
