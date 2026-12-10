@@ -5,10 +5,12 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-import temporalio.api.sdk.v1
 import temporalio.api.streamservice.v1
+
+if TYPE_CHECKING:
+    from temporalio.nexus.system.stream_service import StreamRef
 
 
 class StreamStore(ABC):
@@ -241,9 +243,7 @@ class StreamConfig:
                 return store
         raise ValueError(f"No Stream Store found with name '{name}'")
 
-    def _store_for(
-        self, ref: temporalio.api.sdk.v1.StreamRef, namespace: str
-    ) -> StreamStore:
+    def _store_for(self, ref: StreamRef[Any], namespace: str) -> StreamStore:
         if ref.store:
             return self._store(ref.store)
         if self.store_selector is None:
