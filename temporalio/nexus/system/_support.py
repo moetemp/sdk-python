@@ -19,6 +19,9 @@ if typing.TYPE_CHECKING:
     import temporalio.activity
     import temporalio.client
     from temporalio.nexus.system.stream_service.models import (
+        AppendRecordsRequest,
+        FlushStreamRequest,
+        FlushStreamResponse,
         Producer,
         ReadRecordsRequest,
         ReadRecordsResponse,
@@ -49,7 +52,7 @@ def default_producer(
 
     if temporalio.activity.in_activity():
         return activity_producer(temporalio.activity.info())
-    client: temporalio.client.Client = nexus_client._client  # type: ignore[attr-defined]
+    client = _client_of(nexus_client)
     return models.Producer(
         kind=models.ProducerKindClient(
             models.ClientProducer(
@@ -190,6 +193,55 @@ def resume_read_request(
     request: "ReadRecordsRequest[_BodyT]", item: "StreamRecord[_BodyT]"
 ) -> "ReadRecordsRequest[_BodyT]":
     return dataclasses.replace(request, after_offset=item.offset)
+
+
+# The Stream support functions call the hook at the top of the outbound chain, so each
+# interceptor sees the call before the SDK implements it at the end of the chain.
+
+
+def workflow_append_records(request: "AppendRecordsRequest[typing.Any]") -> None:
+    from temporalio.workflow import _Runtime
+
+    _Runtime.current().workflow_outbound_interceptor().start_append_records(request)
+
+
+async def workflow_flush_stream(
+    request: "FlushStreamRequest[typing.Any]",
+) -> "FlushStreamResponse":
+    from temporalio.workflow import _Runtime
+
+    outbound = _Runtime.current().workflow_outbound_interceptor()
+    return await outbound.start_flush_stream(request)
+
+
+def client_append_records(
+    nexus_client: "temporalio.client.NexusClient[typing.Any]",
+    request: "AppendRecordsRequest[typing.Any]",
+    *,
+    rpc_metadata: collections.abc.Mapping[str, str | bytes] | None,
+    rpc_timeout: timedelta | None,
+) -> None:
+    _client_of(nexus_client)._impl.start_append_records(
+        request, rpc_metadata=rpc_metadata, rpc_timeout=rpc_timeout
+    )
+
+
+async def client_flush_stream(
+    nexus_client: "temporalio.client.NexusClient[typing.Any]",
+    request: "FlushStreamRequest[typing.Any]",
+    *,
+    rpc_metadata: collections.abc.Mapping[str, str | bytes] | None,
+    rpc_timeout: timedelta | None,
+) -> "FlushStreamResponse":
+    return await _client_of(nexus_client)._impl.start_flush_stream(
+        request, rpc_metadata=rpc_metadata, rpc_timeout=rpc_timeout
+    )
+
+
+def _client_of(
+    nexus_client: "temporalio.client.NexusClient[typing.Any]",
+) -> "temporalio.client.Client":
+    return nexus_client._client  # type: ignore[attr-defined]
 
 
 def retry_policy_from_proto(

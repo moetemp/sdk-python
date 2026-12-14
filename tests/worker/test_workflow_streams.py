@@ -34,11 +34,13 @@ from temporalio.bridge.proto.activity_result import (
 )
 from temporalio.bridge.proto.activity_result import Success as ActivitySuccess
 from temporalio.bridge.proto.workflow_activation import (
+    CancelWorkflow,
+    FireTimer,
     InitializeWorkflow,
     RemoveFromCache,
     ResolveActivity,
-    ResolveStreamAppend,
-    StreamAppended,
+    ResolveStreamFlush,
+    StreamFlushed,
     WorkflowActivation,
     WorkflowActivationJob,
 )
@@ -57,12 +59,8 @@ from temporalio.converter import (
     WorkflowSerializationContext,
 )
 from temporalio.exceptions import ApplicationError
-from temporalio.nexus.system import _support
 from temporalio.nexus.system.stream_service import StreamRef as ModelRef
 from temporalio.nexus.system.stream_service.models import (
-    AppendRecord,
-    AppendRecordsRequest,
-    AppendRecordsResponse,
     CreateStreamRequest,
     CreateStreamResult,
     DescribeStreamRequest,
@@ -215,7 +213,7 @@ async def test_stream_payloads_take_the_codec_with_no_context_and_no_storage() -
     activation = WorkflowActivation(
         jobs=[
             WorkflowActivationJob(
-                resolve_stream_append=ResolveStreamAppend(seq=1, failed=failure)
+                resolve_stream_flush=ResolveStreamFlush(seq=1, failed=failure)
             ),
             WorkflowActivationJob(
                 resolve_activity=ResolveActivity(
@@ -229,8 +227,8 @@ async def test_stream_payloads_take_the_codec_with_no_context_and_no_storage() -
     await temporalio.bridge.worker.decode_activation(
         activation, command_aware, decode_headers=True, storage_concurrency_limit=1
     )
-    appended, activity = activation.jobs
-    assert appended.resolve_stream_append.failed == failure
+    flushed, activity = activation.jobs
+    assert flushed.resolve_stream_flush.failed == failure
     assert activity.resolve_activity.result.completed.result == result
     assert driver._retrieve_calls == 1
     assert calls == [("decode", context, 1)]
@@ -292,8 +290,9 @@ class _ScriptWorkflow:
                 ModelRef[int](id=call.stream, store=call.store)
             )
             if call.operation == "append":
-                appended = await stream.append(*call.bodies)
-                call.outcome = (appended.first_offset, appended.last_offset)
+                stream.append(*call.bodies)
+            elif call.operation == "flush":
+                call.outcome = (await stream.flush()).last_offset
             else:
                 described = await stream.describe()
                 call.outcome = described.last_offset
@@ -320,9 +319,13 @@ class _RecordingOutbound(temporalio.worker.WorkflowOutboundInterceptor):
         _Script.intercepted.append(("create", request))
         return await super().start_create_stream(request, output_type)
 
-    async def start_append_records(self, request: Any) -> Any:
+    def start_append_records(self, request: Any) -> None:
         _Script.intercepted.append(("append", request))
-        return await super().start_append_records(request)
+        super().start_append_records(request)
+
+    async def start_flush_stream(self, request: Any) -> Any:
+        _Script.intercepted.append(("flush", request))
+        return await super().start_flush_stream(request)
 
     async def start_describe_stream(self, request: Any) -> Any:
         _Script.intercepted.append(("describe", request))
@@ -334,15 +337,13 @@ def _resolve_call(
 ) -> WorkflowActivationJob:
     converter = temporalio.converter.DefaultPayloadConverter()
     job = WorkflowActivationJob()
-    if call.operation == "append":
-        job.resolve_stream_append.seq = seq
+    if call.operation == "flush":
+        job.resolve_stream_flush.seq = seq
         if call.refusal is not None:
-            job.resolve_stream_append.failed.CopyFrom(core_failure(call.refusal))
+            job.resolve_stream_flush.failed.CopyFrom(core_failure(call.refusal))
         else:
-            job.resolve_stream_append.appended.CopyFrom(
-                StreamAppended(
-                    first_offset=b"first%d" % seq, last_offset=b"last%d" % seq
-                )
+            job.resolve_stream_flush.flushed.CopyFrom(
+                StreamFlushed(last_offset=b"last%d" % seq)
             )
         return job
 
@@ -478,122 +479,8 @@ async def test_a_create_or_describe_with_an_empty_id_adds_no_command() -> None:
     ]
 
 
-def _stream_input(
-    operation: str, request: Any, output_type: Any = None
-) -> temporalio.worker.StartNexusOperationInput[Any, Any]:
-    return temporalio.worker.StartNexusOperationInput(
-        endpoint="__temporal_system",
-        service="temporal.api.streamservice.v1.StreamService",
-        operation=operation,
-        input=request,
-        output_type=output_type,
-        schedule_to_close_timeout=None,
-        schedule_to_start_timeout=None,
-        start_to_close_timeout=None,
-        cancellation_type=workflow.NexusOperationCancellationType.WAIT_COMPLETED,
-        headers=None,
-        summary=None,
-    )
-
-
-def _append_input(body: int) -> temporalio.worker.StartNexusOperationInput[Any, Any]:
-    return _stream_input(
-        "AppendRecords",
-        AppendRecordsRequest(
-            stream_ref=ModelRef[int](id="s", store="a"),
-            records=[AppendRecord(body=body)],
-            producer=_support.workflow_producer(),
-        ),
-        AppendRecordsResponse,
-    )
-
-
-_nowait_outcomes: list[Any] = []
-
-
-@workflow.defn
-class _NowaitAppendWorkflow:
-    @workflow.run
-    async def run(self) -> None:
-        instance = workflow._Runtime.current()
-        assert isinstance(instance, _WorkflowInstanceImpl)
-        streams = instance._streams
-        try:
-            streams.start_nowait(
-                _stream_input(
-                    "DescribeStream",
-                    DescribeStreamRequest(stream_ref=ModelRef[int](id="s", store="a")),
-                )
-            )
-        except TypeError as err:
-            _nowait_outcomes.append(str(err))
-        first = streams.start_nowait(_append_input(1))
-        refused = streams.start_nowait(_append_input(2))
-
-        async def wait_for(handle: workflow.NexusOperationHandle[Any]) -> Any:
-            return await handle
-
-        # A cancelled waiter doesn't remove the answer for a later await.
-        waiter = asyncio.ensure_future(wait_for(first))
-        await asyncio.sleep(0)
-        waiter.cancel()
-        # An awaited append adds its command after the two.
-        last = await temporalio.streams.workflow.get_stream(
-            ModelRef[int](id="s", store="a")
-        ).append(3)
-        appended = await first
-        _nowait_outcomes.append((appended.first_offset, appended.last_offset))
-        try:
-            await refused
-        except StreamError as err:
-            _nowait_outcomes.append(err.reason)
-        _nowait_outcomes.append((last.first_offset, last.last_offset))
-
-
 @pytest.mark.parametrize("replaying", [False, True])
-async def test_an_append_with_no_wait_adds_its_command_at_the_call(
-    replaying: bool,
-) -> None:
-    _nowait_outcomes.clear()
-    instance = _new_instance(
-        _NowaitAppendWorkflow,
-        temporalio.streams.StreamConfig([MemoryStreamStore(name="a")]),
-    )
-    completion = await _activate(
-        instance,
-        WorkflowActivationJob(initialize_workflow=InitializeWorkflow()),
-        replaying=replaying,
-    )
-    converter = temporalio.converter.DefaultPayloadConverter()
-    commands = completion.successful.commands
-    assert [command.append_to_stream.seq for command in commands] == [1, 2, 3]
-    assert [
-        converter.from_payloads(command.append_to_stream.bodies) for command in commands
-    ] == [[1], [2], [3]]
-    calls = [
-        _Call("append", "s", "a", [1]),
-        _Call("append", "s", "a", [2], refusal=_REFUSALS[0]),
-        _Call("append", "s", "a", [3]),
-    ]
-    completion = await _activate(
-        instance,
-        *(_resolve_call(call, seq) for seq, call in enumerate(calls, start=1)),
-        replaying=replaying,
-    )
-    [command] = completion.successful.commands
-    assert command.HasField("complete_workflow_execution")
-    assert _nowait_outcomes == [
-        "DescribeStreamRequest can't start without a wait, only an "
-        "AppendRecordsRequest can",
-        (b"first1", b"last1"),
-        _REFUSALS[0],
-        (b"first3", b"last3"),
-    ]
-    assert not instance._streams._appends
-
-
-@pytest.mark.parametrize("replaying", [False, True])
-async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order(
+async def test_stream_calls_keep_call_order_and_their_results_in_reverse_jobs(
     replaying: bool,
 ) -> None:
     a, b = MemoryStreamStore(name="a"), MemoryStreamStore(name="b")
@@ -609,12 +496,14 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
         [
             _Call("create", "created"),
             _Call("append", "appended", "a", [1, 2]),
+            _Call("flush", "appended", "a"),
             _Call("describe", "described", "a"),
         ],
         [
             _Call("append", "created", bodies=[3]),
+            _Call("flush", "created"),
             _Call("create", "cancelled", cancel=True),
-            _Call("append", "cancelled-append", "a", [4], cancel=True),
+            _Call("flush", "cancelled-flush", "a", cancel=True),
             _Call("describe", "refused", "a", refusal=_REFUSALS[0]),
         ],
     ]
@@ -627,24 +516,34 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
     converter = temporalio.converter.DefaultPayloadConverter()
     model_converter = temporalio.converter.DataConverter.default.payload_converter
     jobs = [WorkflowActivationJob(initialize_workflow=InitializeWorkflow())]
-    seqs = {"append": 0, "activity": 0}
+    seqs = {"append": 0, "flush": 0, "activity": 0}
     for phase in phases:
         completion = await _activate(instance, *jobs, replaying=replaying)
         commands = completion.successful.commands
         jobs = []
         cancelled: list[int] = []
+        # Each call adds its command in its first step, so the commands keep the
+        # order of the calls.
         for call, command in zip(phase, commands[: len(phase)], strict=True):
-            kind = "append" if call.operation == "append" else "activity"
+            kind = (
+                call.operation if call.operation in ("append", "flush") else "activity"
+            )
             seqs[kind] += 1
             seq = seqs[kind]
+            stream = StreamRef(
+                id=call.stream, store="b" if call.stream == "created" else "a"
+            )
             if kind == "append":
                 assert command.append_to_stream.seq == seq
-                assert command.append_to_stream.stream == StreamRef(
-                    id=call.stream, store="b" if call.stream == "created" else "a"
-                )
+                assert command.append_to_stream.stream == stream
                 assert converter.from_payloads(command.append_to_stream.bodies) == list(
                     call.bodies
                 )
+                # Core gives no job for an append.
+                continue
+            if kind == "flush":
+                assert command.flush_stream.seq == seq
+                assert command.flush_stream.stream == stream
             else:
                 activity = command.schedule_local_activity
                 assert activity.seq == seq and activity.activity_type == _STORE_CALL
@@ -679,14 +578,16 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
     calls = [call for phase in phases for call in phase]
     assert [call.outcome for call in calls] == [
         ("b", True),
-        (b"first1", b"last1"),
+        None,
+        b"last1",
         b"last2",
-        (b"first2", b"last2"),
+        None,
+        b"last2",
         "cancelled",
         "cancelled",
         _REFUSALS[0],
     ]
-    assert not instance._streams._appends
+    assert not instance._streams._flushes
     assert selects == [
         temporalio.streams.StreamSelectContext(id=id, namespace="ns")
         for id in ("created", "cancelled")
@@ -703,6 +604,122 @@ async def test_stream_calls_keep_their_results_when_jobs_arrive_in_reverse_order
             instance, WorkflowActivationJob(remove_from_cache=RemoveFromCache())
         )
     ).HasField("successful")
+
+
+@pytest.mark.parametrize("replaying", [False, True])
+async def test_a_refusal_that_reaches_a_cancelled_flush_fails_the_next_flush_of_its_stream(
+    replaying: bool,
+) -> None:
+    first = _Call("flush", "s", "a", cancel=True, refusal=_REFUSALS[0])
+    second = _Call("flush", "s", "a", cancel=True, refusal=_REFUSALS[1])
+    other = _Call("flush", "other", "a")
+    refused = _Call("flush", "s", "a", refusal=_REFUSALS[2])
+    last = _Call("flush", "s", "a")
+    flushes = [first, second, other, refused, last]
+    _Script.phases = [[_Call("append", "s", "a", [1]), first, second], flushes[2:]]
+    _Script.intercepted, _Script.local_activities = [], []
+    instance = _new_instance(
+        _ScriptWorkflow, temporalio.streams.StreamConfig([MemoryStreamStore(name="a")])
+    )
+    completion = await _activate(
+        instance,
+        WorkflowActivationJob(initialize_workflow=InitializeWorkflow()),
+        replaying=replaying,
+    )
+    assert [
+        command.flush_stream.seq
+        for command in completion.successful.commands
+        if command.HasField("flush_stream")
+    ] == [1, 2, 3, 4, 5]
+    # Core answers in command order. As in Core, a flush reports the first refusal
+    # that no flush reported, and the later ones count as reported with it.
+    completion = await _activate(
+        instance,
+        *(_resolve_call(call, seq) for seq, call in enumerate(flushes, 1)),
+        replaying=replaying,
+    )
+    [command] = completion.successful.commands
+    assert command.HasField("complete_workflow_execution")
+    assert [call.outcome for call in flushes] == [
+        "cancelled",
+        "cancelled",
+        b"last3",
+        _REFUSALS[0],
+        b"last5",
+    ]
+
+
+@workflow.defn
+class _EndAfterCancelledFlushWorkflow:
+    @workflow.run
+    async def run(self) -> None:
+        stream = temporalio.streams.workflow.get_stream(ModelRef[int](id="s"))
+        stream.append(1)
+        flushing = asyncio.ensure_future(stream.flush())
+        await asyncio.sleep(0)
+        flushing.cancel()
+        await workflow.sleep(1)
+
+
+async def test_a_run_that_ends_while_a_refusal_waits_fails_the_workflow_task() -> None:
+    instance = _new_instance(
+        _EndAfterCancelledFlushWorkflow,
+        temporalio.streams.StreamConfig([MemoryStreamStore(name="a")]),
+    )
+    await _activate(
+        instance, WorkflowActivationJob(initialize_workflow=InitializeWorkflow())
+    )
+    completion = await _activate(
+        instance,
+        _resolve_call(_Call("flush", "s", refusal=_REFUSALS[0]), 1),
+        WorkflowActivationJob(fire_timer=FireTimer(seq=1)),
+    )
+    # Core counted the refusal as reported, so a completed run would lose it.
+    assert completion.HasField("failed")
+    assert completion.failed.failure.message.startswith("StreamAppendRefused: ")
+
+
+@workflow.defn
+class _FlushAfterCancelWorkflow:
+    @workflow.run
+    async def run(self) -> list[Any]:
+        stream = temporalio.streams.workflow.get_stream(ModelRef[int](id="s"))
+        stream.append(1)
+        outcomes: list[Any] = []
+        try:
+            outcomes.append((await stream.flush()).last_offset)
+        except asyncio.CancelledError:
+            outcomes.append("cancelled")
+        try:
+            outcomes.append((await stream.flush()).last_offset)
+        except StreamError as err:
+            outcomes.append(err.reason)
+        return outcomes
+
+
+@pytest.mark.parametrize("cancel_first", [False, True])
+async def test_a_cancel_in_the_activation_of_a_refusal_leaves_it_to_the_next_flush(
+    cancel_first: bool,
+) -> None:
+    instance = _new_instance(
+        _FlushAfterCancelWorkflow,
+        temporalio.streams.StreamConfig([MemoryStreamStore(name="a")]),
+    )
+    await _activate(
+        instance, WorkflowActivationJob(initialize_workflow=InitializeWorkflow())
+    )
+    refused = _Call("flush", "s", refusal=_REFUSALS[0])
+    cancel = WorkflowActivationJob(cancel_workflow=CancelWorkflow())
+    # Python applies every job of an activation before the cancelled caller runs.
+    jobs = [cancel, _resolve_call(refused, 1)]
+    await _activate(instance, *(jobs if cancel_first else reversed(jobs)))
+    completion = await _activate(instance, _resolve_call(_Call("flush", "s"), 2))
+    [command] = completion.successful.commands
+    payload = command.complete_workflow_execution.result
+    assert temporalio.converter.PayloadConverter.default.from_payload(payload) == [
+        "cancelled",
+        _REFUSALS[0],
+    ]
 
 
 @workflow.defn

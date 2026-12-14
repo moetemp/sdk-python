@@ -16,9 +16,10 @@ from ..._poll import PollIterator
 from ...models import (
     AppendRecord,
     AppendRecordsRequest,
-    AppendRecordsResponse,
     DescribeStreamRequest,
     DescribeStreamResponse,
+    FlushStreamRequest,
+    FlushStreamResponse,
     Producer,
     ReadRecordsRequest,
     ReadRecordsResponse,
@@ -55,14 +56,14 @@ class Stream(typing.Generic[BodyT]):
         arguments = typing.get_args(getattr(self.stream_ref, "__orig_class__", None))
         return typing.cast("type[BodyT]", arguments[0] if arguments else object)
 
-    async def append(
+    def append(
         self,
         *records: BodyT,
         producer: Producer | None = None,
         rpc_metadata: collections.abc.Mapping[str, str | bytes] | None = None,
         rpc_timeout: datetime.timedelta | None = None,
-    ) -> AppendRecordsResponse:
-        """Append values, and return the offsets of the batch."""
+    ) -> None:
+        """Append values, which the Store writes later. A refusal fails the next flush."""
         request = AppendRecordsRequest(
             stream_ref=self.stream_ref,
             producer=(
@@ -72,14 +73,37 @@ class Stream(typing.Generic[BodyT]):
             ),
             records=[AppendRecord(body=value) for value in records],
         )
-        handle = await self._nexus_client.start_operation(
-            operation=StreamService.append_records,
-            arg=request,
-            id=f"{_uuid.uuid4()}",
-            rpc_metadata=rpc_metadata or {},
+        _support.client_append_records(
+            self._nexus_client,
+            request,
+            rpc_metadata=rpc_metadata,
             rpc_timeout=rpc_timeout,
         )
-        return await handle.result()
+
+    async def flush(
+        self,
+        producer: Producer | None = None,
+        *,
+        rpc_metadata: collections.abc.Mapping[str, str | bytes] | None = None,
+        rpc_timeout: datetime.timedelta | None = None,
+    ) -> FlushStreamResponse:
+        """Wait for earlier appends and return the last offset. It reports its Producer's
+        refusals.
+        """
+        request = FlushStreamRequest(
+            stream_ref=self.stream_ref,
+            producer=(
+                (_support.default_producer(self._nexus_client))
+                if producer is None
+                else producer
+            ),
+        )
+        return await _support.client_flush_stream(
+            self._nexus_client,
+            request,
+            rpc_metadata=rpc_metadata,
+            rpc_timeout=rpc_timeout,
+        )
 
     async def read_page(
         self,

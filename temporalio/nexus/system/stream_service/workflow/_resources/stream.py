@@ -14,9 +14,10 @@ from ..._poll import PollIterator
 from ...models import (
     AppendRecord,
     AppendRecordsRequest,
-    AppendRecordsResponse,
     DescribeStreamRequest,
     DescribeStreamResponse,
+    FlushStreamRequest,
+    FlushStreamResponse,
     ReadRecordsRequest,
     ReadRecordsResponse,
     StreamRecord,
@@ -47,18 +48,29 @@ class Stream(typing.Generic[BodyT]):
         arguments = typing.get_args(getattr(self.stream_ref, "__orig_class__", None))
         return typing.cast("type[BodyT]", arguments[0] if arguments else object)
 
-    async def append(
+    def append(
         self,
         *records: BodyT,
-    ) -> AppendRecordsResponse:
-        """Append values, and return the offsets of the batch."""
+    ) -> None:
+        """Append values, which the Store writes later. A refusal fails the next flush."""
         request = AppendRecordsRequest(
             stream_ref=self.stream_ref,
             records=[AppendRecord(body=value) for value in records],
             producer=_support.workflow_producer(),
         )
-        handle = await _append_records(request)
-        return await handle
+        _support.workflow_append_records(request)
+
+    async def flush(
+        self,
+    ) -> FlushStreamResponse:
+        """Wait for earlier appends and return the last offset. It reports its Producer's
+        refusals.
+        """
+        request = FlushStreamRequest(
+            stream_ref=self.stream_ref,
+            producer=_support.workflow_producer(),
+        )
+        return await _support.workflow_flush_stream(request)
 
     async def read_page(
         self,
@@ -206,20 +218,6 @@ def get_stream(
     return Stream[body_type](
         stream_ref=stream_ref,
         created=created,
-    )
-
-
-async def _append_records(
-    request: AppendRecordsRequest[BodyT],
-) -> temporalio.workflow.NexusOperationHandle[AppendRecordsResponse,]:
-    nexus_client = temporalio.workflow.create_nexus_client(
-        service="temporal.api.streamservice.v1.StreamService",
-        endpoint=temporalio.nexus.system.TEMPORAL_SYSTEM_ENDPOINT,
-    )
-    return await nexus_client.start_operation(
-        operation="AppendRecords",
-        input=request,
-        output_type=AppendRecordsResponse,
     )
 
 
