@@ -1678,8 +1678,9 @@ class ResolveStreamFlush(google.protobuf.message.Message):
     def failed(self) -> temporalio.api.failure.v1.message_pb2.Failure:
         """An append of the Stream that no earlier `FlushStream` result reported was refused. The
         failure is the first such refusal. It has an `ApplicationFailureInfo` with type
-        `stream_<reason>` (such as `stream_fenced`) and `non_retryable` set. Its details are one
-        `binary/protobuf` payload holding a `temporalio.api.stream.v1.StreamErrorDetails`.
+        `stream_<reason>` (such as `stream_fenced`), and `non_retryable` is set unless the reason
+        is `STORE_UNAVAILABLE`. Its details are one `binary/protobuf` payload holding a
+        `temporalio.api.stream.v1.StreamErrorDetails`.
         """
 
     def __init__(
@@ -1720,8 +1721,8 @@ class StreamFlushed(google.protobuf.message.Message):
 
     LAST_OFFSET_FIELD_NUMBER: builtins.int
     last_offset: builtins.bytes
-    """The offset of the last Record that the run wrote to the Stream before the flush, empty if
-    it wrote none.
+    """The last offset that the Store returned for an append of the run to the Stream before the
+    flush, empty if it returned none.
     """
     def __init__(
         self,

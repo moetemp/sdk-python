@@ -191,10 +191,10 @@ class StreamFlushMarkerData(google.protobuf.message.Message):
       Workflow Task heartbeat, records one such marker for each Stream with an append above the mark
       that History records. Its `appended_through` is the mark of the Stream. The Store answered
       every append to it up to that `seq`, written or refused. Its result is `flushed`, with the
-      offset of the last Record that the run wrote to the Stream, and `refusals` has the refusals
-      that no `FlushStream` result has delivered. Its activation fields are 0, and lang receives no
-      job for it. Replay drops the appends up to the mark, also when it merges the Workflow Task
-      into the next one.
+      last offset that the Store returned for an append of the run to the Stream, and `refusals`
+      has the refusals that the next `FlushStream` results report. Its `activation_index` and
+      `activation_sub_index` are 0, and lang receives no job for it. Replay drops the appends up to
+      the mark, also when it merges the Workflow Task into the next one.
     """
 
     DESCRIPTOR: google.protobuf.descriptor.Descriptor
@@ -208,11 +208,12 @@ class StreamFlushMarkerData(google.protobuf.message.Message):
     FAILURE_FIELD_NUMBER: builtins.int
     APPENDED_THROUGH_FIELD_NUMBER: builtins.int
     REFUSALS_FIELD_NUMBER: builtins.int
+    COUNTS_EARLIER_TASKS_FIELD_NUMBER: builtins.int
     seq: builtins.int
     """The `seq` of the `FlushStream` command, or 0 for the flushes that Core made."""
     stream_id: builtins.str
     store: builtins.str
-    """The Store name in the command's `stream`, empty if it named none. Replay checks it and
+    """The Store name in the command's `stream`, empty if it has none. Replay checks it and
     `stream_id` against the command.
     """
     activation_index: builtins.int
@@ -230,6 +231,11 @@ class StreamFlushMarkerData(google.protobuf.message.Message):
     the flush, so every append to the Stream up to this `seq` is settled. Replay drops those
     appends, and fails as nondeterministic if the commands have another last append.
     """
+    counts_earlier_tasks: builtins.bool
+    """True if the Worker applied this Workflow Task in one batch with earlier Workflow Tasks that
+    have no command, as a Worker with no cached run does when chunking is on. The activation
+    indexes in the markers of this Workflow Task then count from 0 at the start of that batch.
+    """
     @property
     def flushed(self) -> global___StreamFlushOffset:
         """The offset that the flush returned, empty if it returned none."""
@@ -242,9 +248,10 @@ class StreamFlushMarkerData(google.protobuf.message.Message):
     ) -> google.protobuf.internal.containers.RepeatedCompositeFieldContainer[
         global___StreamRefusal
     ]:
-        """In a marker with `seq` 0, the refusals that no `FlushStream` result has delivered, in the
-        order of their appends. Replay restores them, so a later `FlushStream` reports each one and
-        no Worker sends a refused append again.
+        """In a marker with `seq` 0, the first refusal among the appends of each `FlushStream` with no
+        delivered result, and among the appends after the last `FlushStream`, in the order of their
+        appends. Replay restores them, so a later `FlushStream` reports each one and no Worker sends
+        a refused append again.
         """
 
     def __init__(
@@ -259,6 +266,7 @@ class StreamFlushMarkerData(google.protobuf.message.Message):
         failure: global___StreamFailure | None = ...,
         appended_through: builtins.int = ...,
         refusals: collections.abc.Iterable[global___StreamRefusal] | None = ...,
+        counts_earlier_tasks: builtins.bool = ...,
     ) -> None: ...
     def HasField(
         self,
@@ -275,6 +283,8 @@ class StreamFlushMarkerData(google.protobuf.message.Message):
             b"activation_sub_index",
             "appended_through",
             b"appended_through",
+            "counts_earlier_tasks",
+            b"counts_earlier_tasks",
             "failure",
             b"failure",
             "flushed",
