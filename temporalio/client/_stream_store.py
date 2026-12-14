@@ -13,16 +13,16 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import contextvars
 import dataclasses
 import logging
 import uuid
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterator, Mapping
 from datetime import timedelta
 from typing import Any, TypeVar
 
 import google.protobuf.message
-import nexusrpc
 
 import temporalio.api.sdk.v1 as sdk
 import temporalio.bridge.streams
@@ -60,19 +60,14 @@ from temporalio.converter import (
     PayloadConverter,
 )
 from temporalio.converter._payload_converter import _get_transfer_type_converter
-from temporalio.nexus.system.stream_service import StreamService, models
+from temporalio.nexus.system.stream_service import models
 from temporalio.streams import StreamError
-from temporalio.types import ReturnType
 
 _ModelT = TypeVar("_ModelT")
 _ResponseT = TypeVar("_ResponseT", bound=google.protobuf.message.Message)
 _Write = Callable[[], Coroutine[Any, Any, AppendRecordsResponse]]
 
 logger = logging.getLogger(__name__)
-
-_definition = nexusrpc.get_service_definition(StreamService)
-assert _definition
-_STREAM_SERVICE: nexusrpc.ServiceDefinition = _definition
 
 _READ_ANSWER_MARGIN = timedelta(seconds=1)
 """The longest time that a Store gets to answer a client read after the read's wait
@@ -541,56 +536,83 @@ def _stream_config(client: temporalio.client.Client) -> temporalio.streams.Strea
     return stream_config
 
 
-async def _call_stream_store(  # pyright: ignore[reportUnusedFunction]
-    client: temporalio.client.Client,
-    input: temporalio.client.StartNexusOperationInput[Any, ReturnType],
-) -> temporalio.client.NexusOperationHandle[ReturnType]:
-    """Run one Stream call of client or Activity code against a Store of the
-    client's Stream config.
+_create_request_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "_create_request_id", default=None
+)
+
+
+@contextlib.contextmanager
+def _create_call() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
+    """Give one create call one request id, so the Store writes a resend of an
+    interceptor once.
     """
-    stream_config = _stream_config(client)
-    converter = client.data_converter
-    request = input.arg
-    request_id = str(input._stream_request_id)
-    context = temporalio.streams.StreamStoreCallContext(rpc_metadata=input.rpc_metadata)
-    timeout = input.rpc_timeout
-    response: google.protobuf.message.Message
-    if isinstance(request, models.CreateStreamRequest):
-        store = stream_config._store_for(request.new_stream_ref, client.namespace)
-        response = await _create_stream(store, request, request_id, context, timeout)
-    elif isinstance(request, models.ReadRecordsRequest):
-        store = stream_config._store_for(request.stream_ref, client.namespace)
-        response = await _read_records(
-            store, converter.payload_codec, request, context, timeout
-        )
-    elif isinstance(request, models.DescribeStreamRequest):
-        store = stream_config._store_for(request.stream_ref, client.namespace)
-        response = await _describe_stream(store, request, context, timeout)
-    else:
-        raise TypeError(f"{type(request).__name__} is not a Stream request")
-    result_type = (
-        input.result_type
-        or _STREAM_SERVICE.operation_definitions[input.operation].output_type
+    token = _create_request_id.set(str(uuid.uuid4()))
+    try:
+        yield
+    finally:
+        _create_request_id.reset(token)
+
+
+def _client_call(
+    client: temporalio.client.Client,
+    ref: models.StreamRef[Any],
+    rpc_metadata: Mapping[str, str | bytes] | None,
+) -> tuple[temporalio.streams.StreamStore, temporalio.streams.StreamStoreCallContext]:
+    store = _stream_config(client)._store_for(ref, client.namespace)
+    return store, temporalio.streams.StreamStoreCallContext(
+        rpc_metadata=rpc_metadata or {}
     )
-    handle: temporalio.client.NexusOperationHandle[ReturnType] = (
-        temporalio.client.NexusOperationHandle(
-            client,
-            input.id,
-            result_type=result_type,
-            endpoint=input.endpoint,
-            service=input.service,
-            operation=input.operation,
-        )
-    )
+
+
+def _client_model(
+    client: temporalio.client.Client,
+    response: google.protobuf.message.Message,
+    model_type: type[_ModelT],
+) -> _ModelT:
     # Each response is the proto of its result model, which the generated converter
     # reads. It decodes the Record bodies with the client's payload converter.
-    handle._known_outcome = _model_from_proto(
-        response,
-        result_type,
-        converter.payload_converter,
-        converter.failure_converter,
+    converter = client.data_converter
+    return _model_from_proto(
+        response, model_type, converter.payload_converter, converter.failure_converter
     )
-    return handle
+
+
+async def _client_create_stream(  # pyright: ignore[reportUnusedFunction]
+    client: temporalio.client.Client,
+    request: models.CreateStreamRequest[Any],
+    output_type: type[models.CreateStreamResult[Any]] | None,
+    rpc_metadata: Mapping[str, str | bytes] | None,
+    rpc_timeout: timedelta | None,
+) -> models.CreateStreamResult[Any]:
+    store, context = _client_call(client, request.new_stream_ref, rpc_metadata)
+    request_id = _create_request_id.get() or str(uuid.uuid4())
+    response = await _create_stream(store, request, request_id, context, rpc_timeout)
+    return _client_model(client, response, output_type or models.CreateStreamResult)
+
+
+async def _client_read_records(  # pyright: ignore[reportUnusedFunction]
+    client: temporalio.client.Client,
+    request: models.ReadRecordsRequest[Any],
+    output_type: type[models.ReadRecordsResponse[Any]] | None,
+    rpc_metadata: Mapping[str, str | bytes] | None,
+    rpc_timeout: timedelta | None,
+) -> models.ReadRecordsResponse[Any]:
+    store, context = _client_call(client, request.stream_ref, rpc_metadata)
+    response = await _read_records(
+        store, client.data_converter.payload_codec, request, context, rpc_timeout
+    )
+    return _client_model(client, response, output_type or models.ReadRecordsResponse)
+
+
+async def _client_describe_stream(  # pyright: ignore[reportUnusedFunction]
+    client: temporalio.client.Client,
+    request: models.DescribeStreamRequest[Any],
+    rpc_metadata: Mapping[str, str | bytes] | None,
+    rpc_timeout: timedelta | None,
+) -> models.DescribeStreamResponse:
+    store, context = _client_call(client, request.stream_ref, rpc_metadata)
+    response = await _describe_stream(store, request, context, rpc_timeout)
+    return _client_model(client, response, models.DescribeStreamResponse)
 
 
 class _ClientStreamAppends:  # pyright: ignore[reportUnusedClass]

@@ -23,12 +23,10 @@ keep that Store.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeVar
 
 import google.protobuf.json_format
-import google.protobuf.message
-from nexusrpc import OutputT
 
 import temporalio.activity
 import temporalio.api.failure.v1
@@ -54,7 +52,7 @@ from temporalio.client._stream_store import (
 from temporalio.nexus.system.stream_service import models
 from temporalio.streams import StreamError
 
-from ._interceptor import StartLocalActivityInput, StartNexusOperationInput
+from ._interceptor import StartLocalActivityInput
 
 if TYPE_CHECKING:
     from ._workflow_instance import _WorkflowInstanceImpl
@@ -138,34 +136,32 @@ class _WorkflowStreams:  # pyright: ignore[reportUnusedClass]
             instance._context_free_failure_converter,
         )
 
-    async def start(
-        self, input: StartNexusOperationInput[Any, OutputT]
-    ) -> temporalio.workflow.NexusOperationHandle[OutputT]:
-        """Make a Stream call, and return its handle when the call is done.
-
-        Each call adds its command before its first wait, so that the commands keep
-        the order of the calls.
-        """
+    # Each call adds its command before its first wait, so that the commands keep the
+    # order of the calls.
+    async def create(
+        self,
+        request: models.CreateStreamRequest[Any],
+        output_type: type[models.CreateStreamResult[Any]] | None,
+    ) -> models.CreateStreamResult[Any]:
         instance = self._instance
         instance._assert_not_read_only("start a Stream call")
-        request = input.input
-        response: google.protobuf.message.Message
-        if isinstance(request, models.CreateStreamRequest):
-            response = await self._create(request)
-        elif isinstance(request, models.DescribeStreamRequest):
-            response = await self._describe(request)
-        else:
-            raise TypeError(
-                f"{type(request).__name__} is not a Stream request of Workflow code"
-            )
-        output_type: Any = input.output_type
-        return _StreamCall(
-            _model_from_proto(
-                response,
-                output_type,
-                instance._context_free_payload_converter,
-                instance._context_free_failure_converter,
-            )
+        return _model_from_proto(
+            await self._create(request),
+            output_type or models.CreateStreamResult,
+            instance._context_free_payload_converter,
+            instance._context_free_failure_converter,
+        )
+
+    async def describe(
+        self, request: models.DescribeStreamRequest[Any]
+    ) -> models.DescribeStreamResponse:
+        instance = self._instance
+        instance._assert_not_read_only("start a Stream call")
+        return _model_from_proto(
+            await self._describe(request),
+            models.DescribeStreamResponse,
+            instance._context_free_payload_converter,
+            instance._context_free_failure_converter,
         )
 
     async def _create(
@@ -326,26 +322,6 @@ async def _wait(result: asyncio.Future[_T]) -> _T:
         result.cancel()
         raise
     return result.result()
-
-
-class _StreamCall(temporalio.workflow.NexusOperationHandle[OutputT]):
-    """The handle of a Workflow Stream call, which is done when Workflow code gets
-    the handle.
-    """
-
-    def __init__(self, result: OutputT) -> None:
-        self._result = result
-
-    @property
-    def operation_token(self) -> str | None:
-        return None
-
-    def __await__(self) -> Generator[Any, Any, OutputT]:
-        yield from ()
-        return self._result
-
-    def cancel(self) -> bool:
-        return False
 
 
 def _store_call_activity(  # pyright: ignore[reportUnusedFunction]

@@ -50,7 +50,6 @@ from temporalio.service import (
     RPCError,
     RPCStatusCode,
 )
-from temporalio.types import ReturnType
 
 from ..common import HeaderCodecBehavior
 from ._activity import (
@@ -131,7 +130,12 @@ from ._schedule import (
     ScheduleUpdate,
     ScheduleUpdateInput,
 )
-from ._stream_store import _STREAM_SERVICE, _call_stream_store, _ClientStreamAppends
+from ._stream_store import (
+    _client_create_stream,
+    _client_describe_stream,
+    _client_read_records,
+    _ClientStreamAppends,
+)
 from ._worker_versioning import WorkerBuildIdVersionSets, WorkerTaskReachability
 from ._workflow import (
     WorkflowExecutionAsyncIterator,
@@ -1593,13 +1597,17 @@ class _ClientImpl(  # pyright: ignore[reportUnusedClass]
 
     ### Nexus operation calls
 
-    async def _start_system_nexus_operation(
+    async def start_create_stream(
         self,
-        input: StartNexusOperationInput[Any, ReturnType],
-    ) -> NexusOperationHandle[ReturnType]:
-        if input.service != _STREAM_SERVICE.name:
-            raise ValueError(f"unsupported System Nexus service: {input.service}")
-        return await _call_stream_store(self._client, input)
+        request: stream_models.CreateStreamRequest[Any],
+        output_type: type[stream_models.CreateStreamResult[Any]] | None = None,
+        *,
+        rpc_metadata: Mapping[str, str | bytes] | None,
+        rpc_timeout: timedelta | None,
+    ) -> stream_models.CreateStreamResult[Any]:
+        return await _client_create_stream(
+            self._client, request, output_type, rpc_metadata, rpc_timeout
+        )
 
     def start_append_records(
         self,
@@ -1619,6 +1627,29 @@ class _ClientImpl(  # pyright: ignore[reportUnusedClass]
     ) -> stream_models.FlushStreamResponse:
         # A flush makes no Store call, so it has no use for the RPC metadata.
         return await self._stream_appends.flush(request, rpc_timeout)
+
+    async def start_read_records(
+        self,
+        request: stream_models.ReadRecordsRequest[Any],
+        output_type: type[stream_models.ReadRecordsResponse[Any]] | None = None,
+        *,
+        rpc_metadata: Mapping[str, str | bytes] | None,
+        rpc_timeout: timedelta | None,
+    ) -> stream_models.ReadRecordsResponse[Any]:
+        return await _client_read_records(
+            self._client, request, output_type, rpc_metadata, rpc_timeout
+        )
+
+    async def start_describe_stream(
+        self,
+        request: stream_models.DescribeStreamRequest[Any],
+        *,
+        rpc_metadata: Mapping[str, str | bytes] | None,
+        rpc_timeout: timedelta | None,
+    ) -> stream_models.DescribeStreamResponse:
+        return await _client_describe_stream(
+            self._client, request, rpc_metadata, rpc_timeout
+        )
 
     async def start_nexus_operation(
         self, input: StartNexusOperationInput

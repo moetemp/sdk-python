@@ -327,6 +327,10 @@ class _RecordingOutbound(temporalio.worker.WorkflowOutboundInterceptor):
         _Script.intercepted.append(("flush", request))
         return await super().start_flush_stream(request)
 
+    async def start_read_records(self, request: Any, output_type: Any = None) -> Any:
+        _Script.intercepted.append(("read", request))
+        return await super().start_read_records(request, output_type)
+
     async def start_describe_stream(self, request: Any) -> Any:
         _Script.intercepted.append(("describe", request))
         return await super().start_describe_stream(request)
@@ -407,11 +411,7 @@ async def test_create_reports_an_existing_stream_as_not_created(
     intercepted: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def existing(_self: Any, request: Any, _output_type: Any = None) -> Any:
-        answer = asyncio.get_running_loop().create_future()
-        answer.set_result(
-            CreateStreamResult(stream_ref=request.new_stream_ref, created=False)
-        )
-        return answer
+        return CreateStreamResult(stream_ref=request.new_stream_ref, created=False)
 
     if intercepted:
         monkeypatch.setattr(_RecordingOutbound, "start_create_stream", existing)
@@ -647,6 +647,38 @@ async def test_a_refusal_that_reaches_a_cancelled_flush_fails_the_next_flush_of_
         _REFUSALS[0],
         b"last5",
     ]
+
+
+@workflow.defn
+class _ReadWorkflow:
+    @workflow.run
+    async def run(self) -> str:
+        try:
+            await temporalio.streams.workflow.get_stream(
+                ModelRef[int](id="s")
+            ).read_page()
+        except TypeError as err:
+            return str(err)
+        return "read"
+
+
+async def test_a_workflow_read_reaches_the_interceptors_and_raises_with_no_command() -> (
+    None
+):
+    _Script.intercepted = []
+    instance = _new_instance(
+        _ReadWorkflow,
+        temporalio.streams.StreamConfig([MemoryStreamStore(name="a")]),
+        [_RecordingInbound],
+    )
+    completion = await _activate(
+        instance, WorkflowActivationJob(initialize_workflow=InitializeWorkflow())
+    )
+    assert [operation for operation, _ in _Script.intercepted] == ["read"]
+    [command] = completion.successful.commands
+    assert temporalio.converter.PayloadConverter.default.from_payload(
+        command.complete_workflow_execution.result
+    ) == ("ReadRecordsRequest is not a Stream request of Workflow code")
 
 
 @workflow.defn

@@ -5,7 +5,6 @@ from __future__ import annotations
 import collections.abc
 import datetime
 import typing
-import uuid as _uuid
 
 if typing.TYPE_CHECKING:
     import temporalio.client
@@ -26,7 +25,6 @@ from ...models import (
     StreamRecord,
     StreamRef,
 )
-from ...services import StreamService
 
 BodyT = typing.TypeVar("BodyT")
 
@@ -125,15 +123,13 @@ class Stream(typing.Generic[BodyT]):
             max_bytes=max_bytes,
             wait=wait,
         )
-        handle = await self._nexus_client.start_operation(
-            operation="ReadRecords",
-            arg=request,
-            id=f"{_uuid.uuid4()}",
-            result_type=ReadRecordsResponse[self.body_type],
-            rpc_metadata=rpc_metadata or {},
+        return await _support.client_read_records(
+            self._nexus_client,
+            request,
+            ReadRecordsResponse[self.body_type],
+            rpc_metadata=rpc_metadata,
             rpc_timeout=rpc_timeout,
         )
-        return await handle.result()
 
     async def read_pages(
         self,
@@ -167,15 +163,13 @@ class Stream(typing.Generic[BodyT]):
         )
         nexus_client = self._nexus_client
         while True:
-            operation_handle = await nexus_client.start_operation(
-                operation="ReadRecords",
-                arg=request,
-                id=f"{_uuid.uuid4()}",
-                result_type=ReadRecordsResponse[self.body_type],
-                rpc_metadata=rpc_metadata or {},
+            response = await _support.client_read_records(
+                nexus_client,
+                request,
+                ReadRecordsResponse[self.body_type],
+                rpc_metadata=rpc_metadata,
                 rpc_timeout=rpc_timeout,
             )
-            response = await operation_handle.result()
             next_request = _support.next_read_request(request, response)
             yield response
             if next_request is None:
@@ -240,14 +234,12 @@ class Stream(typing.Generic[BodyT]):
         request = DescribeStreamRequest(
             stream_ref=self.stream_ref,
         )
-        handle = await self._nexus_client.start_operation(
-            operation=StreamService.describe_stream,
-            arg=request,
-            id=f"{_uuid.uuid4()}",
-            rpc_metadata=rpc_metadata or {},
+        return await _support.client_describe_stream(
+            self._nexus_client,
+            request,
+            rpc_metadata=rpc_metadata,
             rpc_timeout=rpc_timeout,
         )
-        return await handle.result()
 
 
 __all__ = ["Stream"]

@@ -59,12 +59,8 @@ import temporalio.exceptions
 import temporalio.nexus.system
 import temporalio.streams
 import temporalio.workflow
-from temporalio.client._stream_store import _STREAM_SERVICE
 from temporalio.converter import StorageDriverStoreContext, StorageDriverWorkflowInfo
 from temporalio.nexus.system.stream_service import models as stream_models
-from temporalio.nexus.system.stream_service.workflow._system_nexus_interceptor import (
-    _start_system_nexus_operation as _start_stream_nexus_operation,
-)
 from temporalio.nexus.system.stream_service.workflow._system_nexus_interceptor import (
     _SystemNexusWorkflowOutboundInterceptorTerminal as _StreamOutboundInterceptorTerminal,
 )
@@ -1873,12 +1869,7 @@ class _WorkflowInstanceImpl(  # type: ignore[reportImplicitAbstractClass]
         event_groups: Sequence[temporalio.workflow.EventGroup] | None = None,
     ) -> temporalio.workflow.NexusOperationHandle[OutputT]:
         if temporalio.nexus.system.is_system_endpoint(endpoint):
-            start = (
-                _start_stream_nexus_operation
-                if service == _STREAM_SERVICE.name
-                else _start_system_nexus_operation
-            )
-            return await start(
+            return await _start_system_nexus_operation(
                 self._outbound,
                 StartNexusOperationInput(
                     endpoint=temporalio.nexus.system.TEMPORAL_SYSTEM_ENDPOINT,
@@ -3456,9 +3447,14 @@ class _WorkflowOutboundImpl(
     async def _schedule_system_nexus_operation(
         self, input: StartNexusOperationInput[Any, OutputT]
     ) -> temporalio.workflow.NexusOperationHandle[OutputT]:
-        if input.service == _STREAM_SERVICE.name:
-            return await self._instance._streams.start(input)
         return await self._instance._outbound_start_nexus_operation(input)
+
+    async def start_create_stream(
+        self,
+        request: stream_models.CreateStreamRequest[Any],
+        output_type: type[stream_models.CreateStreamResult[Any]] | None = None,
+    ) -> stream_models.CreateStreamResult[Any]:
+        return await self._instance._streams.create(request, output_type)
 
     def start_append_records(
         self, request: stream_models.AppendRecordsRequest[Any]
@@ -3469,6 +3465,19 @@ class _WorkflowOutboundImpl(
         self, request: stream_models.FlushStreamRequest[Any]
     ) -> stream_models.FlushStreamResponse:
         return await self._instance._streams.flush(request)
+
+    async def start_read_records(
+        self,
+        request: stream_models.ReadRecordsRequest[Any],
+        output_type: type[stream_models.ReadRecordsResponse[Any]] | None = None,
+    ) -> stream_models.ReadRecordsResponse[Any]:
+        self._instance._assert_not_read_only("start a Stream call")
+        raise TypeError("ReadRecordsRequest is not a Stream request of Workflow code")
+
+    async def start_describe_stream(
+        self, request: stream_models.DescribeStreamRequest[Any]
+    ) -> stream_models.DescribeStreamResponse:
+        return await self._instance._streams.describe(request)
 
     def start_local_activity(
         self, input: StartLocalActivityInput
